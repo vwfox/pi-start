@@ -1,0 +1,10 @@
+[
+  { "name": "Habits", "port": 8095, "icon": "habits", "color": ["#34d399", "#059669"], "info": "Gewohnheiten, Listen, Rituale" },
+  { "name": "Kalender", "port": 8097, "icon": "calendar", "color": ["#fb923c", "#ea580c"], "info": "Familienkalender (familycat)" },
+  { "name": "Daanse Floor", "port": 8096, "icon": "floor", "color": ["#a78bfa", "#7c3aed"], "info": "Grundriss und Räume" },
+  { "name": "DDSR Broker", "port": 80, "icon": "broker", "color": ["#60a5fa", "#2563eb"], "info": "Dienste und Geräte" },
+  { "name": "ddsr-flow", "port": 1890, "icon": "flow", "color": ["#f472b6", "#db2777"], "info": "Abläufe und Automationen" },
+  { "name": "Matter", "port": 8094, "icon": "matter", "color": ["#22d3ee", "#0891b2"], "info": "Matter-Geräte" },
+  { "name": "Matter Bridge", "port": 18990, "icon": "bridge", "color": ["#2dd4bf", "#0d9488"], "info": "DDSR Matter Bridge" },
+  { "name": "Zigbee", "port": 8090, "icon": "zigbee", "color": ["#facc15", "#ca8a04"], "info": "Zigbee-Pairing" }
+]
