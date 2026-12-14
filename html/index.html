@@ -110,6 +110,21 @@
     z-index: 10; transition: opacity .3s; } .note.err { background: rgba(127,29,29,.85); }
   .corners .right { display: flex; gap: 8px; }
 
+  /* Leiste: Knopf „Alle Apps“; Drawer mit allen Apps und Nadel zum Anheften */
+  button.app { font: inherit; color: #fff; background: none; border: 0; cursor: pointer; }
+  .tile.alle { background: rgba(255,255,255,.16); box-shadow: inset 0 0 0 1px rgba(255,255,255,.28); }
+  dialog.drawer { width: min(780px, calc(100vw - 20px)); }
+  .drawer .hint { margin: 0 0 12px; font-size: 13px; opacity: .75; }
+  .drawer .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px; }
+  .drawer .cell { position: relative; display: flex; justify-content: center; }
+  .drawer .app { width: 104px; }
+  .drawer .pin { position: absolute; top: 2px; right: calc(50% - 41px); width: 26px; height: 26px; padding: 0; border-radius: 50%;
+    display: grid; place-items: center; cursor: pointer; background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.3); }
+  .drawer .pin svg { width: 13px; height: 13px; stroke: #fff; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .drawer .pin.on { background: #2563eb; border-color: #93c5fd; }
+  .drawer .pin.on svg { fill: #fff; }
+  .drawer .pin:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
   /* angemeldet: Symbol oben rechts mit Menü */
   .ich { position: relative; }
   .ava { width: 22px; height: 22px; margin: -4px 0 -4px -7px; border-radius: 50%; display: grid; place-items: center;
@@ -131,6 +146,9 @@
     .tile { width: 50px; height: 50px; border-radius: 14px; }
     .name { font-size: 11.5px; }
     #ichName { display: none; }
+    .drawer .grid { grid-template-columns: repeat(4, 1fr); }
+    .drawer .app { width: auto; }
+    .drawer .pin { right: calc(50% - 38px); }
     .ava { margin: -4px -6px; }
     .corners #credit { max-width: 60vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   }
@@ -172,6 +190,7 @@
 </div>
 
 <dialog class="cfg" id="cfg"><div class="cfg-in" id="cfg-in"></div></dialog>
+<dialog class="cfg drawer" id="drawer" aria-label="Alle Anwendungen"><div class="cfg-in" id="drawer-in"></div></dialog>
 
 <script>
 // Icons: white line glyphs on a coloured tile (24×24 viewBox).
@@ -247,12 +266,18 @@ async function getJson(url) {
 }
 async function loadApps() {
   try { apps = await getJson(CONFIG); } catch { apps = await getJson('apps.json').catch(() => []); }
+  await loadPrefs(await ME);
   render();
 }
-function render() {
-  document.getElementById('apps').innerHTML = apps.map(appHtml).join('');
-  document.getElementById('apps').hidden = !apps.length;
-  checkAll();
+const GRID = '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>';
+const PIN = '<path d="M12 17v5"/><path d="M5 17h14v-1.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2z"/>';
+function render(check = true) {
+  const el = document.getElementById('apps');
+  el.innerHTML = dockApps().map((i) => appHtml(apps[i], i)).join('') +
+    `<button class="app" id="alle" title="Alle Anwendungen" aria-haspopup="dialog"><span class="tile alle"><svg viewBox="0 0 24 24">${GRID}</svg></span><span class="name">Alle Apps</span></button>`;
+  el.hidden = false;
+  if (drawer.open) drawerView();
+  if (check) checkAll(); else paintUp();
 }
 async function saveApps() {
   const r = await fetch(CONFIG, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(apps, null, 1) + '\n' });
@@ -265,14 +290,72 @@ async function up(url) {
   try { await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }); return true; }
   catch { return false; } finally { clearTimeout(t); }
 }
+let upState = [];
 async function checkAll() {
-  const els = [...document.querySelectorAll('.app')];
-  const res = await Promise.all(apps.map((a) => up(hrefOf(a))));
-  res.forEach((ok, i) => {
-    els[i].classList.toggle('down', !ok);
-    els[i].title = `${apps[i].info || apps[i].name} — ${ok ? 'erreichbar' : 'nicht erreichbar'}`;
+  const list = apps;
+  const res = await Promise.all(list.map((a) => up(hrefOf(a))));
+  if (list === apps) { upState = res; paintUp(); }
+}
+function paintUp() {
+  document.querySelectorAll('.app[data-i]').forEach((el) => {
+    const i = Number(el.dataset.i), ok = upState[i], a = apps[i];
+    if (ok === undefined || !a) return;
+    el.classList.toggle('down', !ok);
+    el.title = `${a.info || a.name} — ${ok ? 'erreichbar' : 'nicht erreichbar'}`;
   });
 }
+
+// --- Leiste und Drawer --------------------------------------------------------------------------
+// Welche Apps in der Leiste liegen, gilt pro Benutzer: Caddy speichert es hinter der Anmeldung
+// (WebDAV, eine Datei je Benutzer). Ohne Anmeldung (alte Adresse mit Port) nur im Browser.
+// prefs = { dock: [Adresse, …] } in Reihenfolge der Leiste; null = noch nichts gewählt, dann alle.
+const PREFS = '/.anmeldung/einstellungen', LOCAL = 'startseite.prefs';
+let prefs = null, prefsServer = false;
+const idOf = (a) => a.url || `${a.port ?? 80}${a.path || ""}`;   // unabhängig vom Rechnernamen
+const dockApps = () => (prefs && Array.isArray(prefs.dock))
+  ? prefs.dock.map((id) => apps.findIndex((a) => idOf(a) === id)).filter((i) => i >= 0)
+  : apps.map((_, i) => i);
+async function loadPrefs(me) {
+  if (me) {
+    try {
+      const r = await fetch(PREFS, { cache: 'no-store' });
+      if (r.ok) { prefs = await r.json(); prefsServer = true; return; }
+      if (r.status === 404) { prefs = null; prefsServer = true; return; }
+    } catch { /* dann lokal */ }
+  }
+  try { prefs = JSON.parse(localStorage.getItem(LOCAL)); } catch { prefs = null; }
+}
+async function savePrefs() {
+  const body = JSON.stringify(prefs);
+  if (!prefsServer) { localStorage.setItem(LOCAL, body); return; }
+  const r = await fetch(PREFS, { method: 'PUT', headers: { 'content-type': 'application/json' }, body });
+  if (!r.ok) throw new Error(`Speichern fehlgeschlagen (${r.status})`);
+}
+
+const drawer = document.getElementById('drawer'), dbox = document.getElementById('drawer-in');
+function drawerView() {
+  const dock = new Set(dockApps());
+  dbox.innerHTML = `<header><h2>Alle Anwendungen</h2><button class="btn icon" id="drawer-zu" aria-label="Schließen">✕</button></header>
+    <div class="body"><p class="hint">Mit der Nadel legst du eine Anwendung in deine Leiste unten.${prefsServer ? '' : ' Ohne Anmeldung gilt das nur in diesem Browser.'}</p>
+    <div class="grid">${apps.map((a, i) => `<div class="cell">${appHtml(a, i)}<button class="pin${dock.has(i) ? ' on' : ''}" data-pin="${i}"
+      aria-pressed="${dock.has(i)}" aria-label="${esc(a.name)} in der Leiste" title="${dock.has(i) ? 'Aus der Leiste nehmen' : 'In die Leiste legen'}"><svg viewBox="0 0 24 24">${PIN}</svg></button></div>`).join('')}</div></div>`;
+  paintUp();
+}
+document.getElementById('apps').addEventListener('click', (e) => {
+  if (!e.target.closest('#alle')) return;
+  drawerView(); drawer.showModal();
+});
+drawer.addEventListener('click', async (e) => {
+  if (e.target === drawer || e.target.closest('#drawer-zu')) { drawer.close(); return; }
+  const b = e.target.closest('[data-pin]'); if (!b) return;
+  const id = idOf(apps[Number(b.dataset.pin)]);
+  const cur = dockApps().map((i) => idOf(apps[i]));
+  const before = prefs;
+  prefs = { ...(prefs || {}), dock: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] };
+  render(false);
+  document.querySelector(`[data-pin="${b.dataset.pin}"]`)?.focus();
+  try { await savePrefs(); } catch (err) { prefs = before; render(false); say(err.message, true); }
+});
 
 // --- clock --------------------------------------------------------------------------------------
 const fmtDate = new Intl.DateTimeFormat('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -426,18 +509,19 @@ document.getElementById('next').addEventListener('click', next);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAll(); });
 tick();
 loadBackgrounds();
+const ME = loadMe();
 loadApps();
 setInterval(checkAll, 60_000);
 // Angemeldet? Caddy liefert unter /.anmeldung/ich den Benutzer, den Authelia bestätigt hat.
 // Über die alte Adresse mit Port gibt es das nicht: dann bleibt das Symbol aus.
-(async () => {
+async function loadMe() {
   let me;
   try {
     const r = await fetch('/.anmeldung/ich', { cache: 'no-store' });
-    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return;
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return null;
     me = await r.json();
-  } catch { return; }
-  if (!me || !me.user) return;
+  } catch { return null; }
+  if (!me || !me.user) return null;
   const name = me.name || me.user;
   const ini = name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const base = location.hostname.replace(/^[^.]+\./, '');
@@ -459,7 +543,8 @@ setInterval(checkAll, 60_000);
   document.addEventListener('click', (e) => { if (!menu.contains(e.target)) zu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { zu(); btn.focus(); } });
   $('ich').hidden = false;
-})();
+  return me;
+}
 </script>
 </body>
 </html>
