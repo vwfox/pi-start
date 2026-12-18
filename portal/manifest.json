@@ -1,0 +1,43 @@
+{
+  "id": "view.launcher",
+  "name": "Launcher",
+  "version": "0.1.4",
+  "description": "Die Startseite von pi-start im Portal: Uhr, Bilder und eine Leiste mit den Anwendungen des Portals und eigenen Links, je Benutzer eingerichtet",
+  "entry": "index.js",
+  "exports": {},
+  "sharedDependencies": [
+    {
+      "id": "vue",
+      "versionRange": "^3.5.0"
+    }
+  ],
+  "requiresService": [
+    {
+      "comment": "The entries of the portal's menu: the tiles. 0..n and dynamic: applications come and go while the page stands.",
+      "id": "portal.view",
+      "cardinality": "0..n",
+      "policy": "dynamic"
+    },
+    {
+      "comment": "Who is signed in: which entries they may open, their name, and the token for the calls to the route. 0..1 and dynamic.",
+      "id": "portal.session",
+      "cardinality": "0..1",
+      "policy": "dynamic"
+    }
+  ],
+  "provides": [
+    {
+      "id": "portal.view",
+      "properties": {
+        "view": "launcher",
+        "order": 41,
+        "menu": true,
+        "settings": false,
+        "roles": [
+          "launcher-user",
+          "portal-admin"
+        ]
+      }
+    }
+  ]
+}

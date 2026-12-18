@@ -19,6 +19,9 @@
   .bg { position: fixed; inset: -2%; background: center / cover no-repeat; opacity: 0; transition: opacity 1.6s ease; will-change: opacity, transform; }
   .bg.on { opacity: 1; animation: drift 60s ease-in-out infinite alternate; }
   @keyframes drift { from { transform: scale(1.02) translate(0, 0); } to { transform: scale(1.09) translate(-1.2%, -0.8%); } }
+  /* fake-3D photos (canvas) fill the screen themselves, no zoom drift */
+  .bg.fx { inset: 0; } .bg.fx.on { animation: none; }
+  .bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
   .shade { position: fixed; inset: 0; pointer-events: none;
     background: linear-gradient(180deg, rgba(0,0,0,.4) 0%, rgba(0,0,0,.08) 38%, rgba(0,0,0,.08) 58%, rgba(0,0,0,.5) 100%); }
 
@@ -26,20 +29,25 @@
     padding: max(18px, env(safe-area-inset-top)) 18px max(14px, env(safe-area-inset-bottom)); }
 
   /* the glass bar with the apps */
-  .apps { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 10px; max-width: 1100px;
-    background: var(--glass); border: 1px solid var(--line); border-radius: 22px;
+  .apps { --item: 104px; --tile: 54px; --icon: 28px; --font: 13px;
+    display: flex; flex-wrap: nowrap; justify-content: center; gap: 6px; padding: 10px; max-width: 1100px;
+    background: var(--glass); border-radius: 22px;
     backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
-    box-shadow: 0 10px 40px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.25); }
-  .app { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; width: 104px; padding: 10px 6px 8px;
+    box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  .app { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; width: 104px; padding: 10px 6px 8px; flex: none;
     border-radius: 16px; color: var(--text); text-decoration: none; transition: background .2s, transform .2s; }
   .app:hover, .app:focus-visible { background: var(--glass-hi); transform: translateY(-2px); outline: none; }
   .app:active { transform: scale(.96); }
-  .tile { width: 54px; height: 54px; border-radius: 15px; display: grid; place-items: center;
-    box-shadow: 0 6px 16px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.35); }
+  .tile { width: 54px; height: 54px; border-radius: 15px; display: grid; place-items: center; }
   .tile svg { width: 28px; height: 28px; stroke: #fff; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
     filter: drop-shadow(0 1px 1px rgba(0,0,0,.2)); }
   .name { font-size: 13px; font-weight: 550; text-align: center; line-height: 1.2; text-shadow: 0 1px 3px rgba(0,0,0,.45); }
   .tile, .app .name { transition: filter .4s, opacity .4s; }
+  /* the bar is always one row: fitDock() picks the size, apps that do not fit stay in "Alle Apps" */
+  .apps .app { width: var(--item); padding: 8px 2px 6px; gap: 6px; }
+  .apps .tile { width: var(--tile); height: var(--tile); border-radius: calc(var(--tile) * .28); }
+  .apps .tile svg { width: var(--icon); height: var(--icon); }
+  .apps .name { font-size: var(--font); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .app.down .tile { filter: grayscale(1) brightness(.75); opacity: .6; }
   .app.down .name { opacity: .6; }
 
@@ -90,6 +98,9 @@
   .row .txt { flex: 1; min-width: 0; } .row .t1 { font-weight: 600; font-size: 14.5px; }
   .row .t2 { font-size: 12.5px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row .acts { display: flex; gap: 4px; }
+  .cfg .hint { margin: 0 0 12px; font-size: 13px; opacity: .75; }
+  .btn.pin svg { width: 14px; height: 14px; stroke: #fff; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
+  .btn.pin.on { background: #2563eb; border-color: #93c5fd; } .btn.pin.on svg { fill: #fff; }
   .add { width: 100%; margin-top: 10px; padding: 11px; border-style: dashed; }
   .field { display: block; margin-bottom: 14px; }
   .field > span { display: block; font-size: 12.5px; opacity: .8; margin-bottom: 5px; }
@@ -112,18 +123,11 @@
 
   /* Leiste: Knopf „Alle Apps“; Drawer mit allen Apps und Nadel zum Anheften */
   button.app { font: inherit; color: #fff; background: none; border: 0; cursor: pointer; }
-  .tile.alle { background: rgba(255,255,255,.16); box-shadow: inset 0 0 0 1px rgba(255,255,255,.28); }
+  .tile.alle { background: rgba(255,255,255,.16); }
   dialog.drawer { width: min(780px, calc(100vw - 20px)); }
-  .drawer .hint { margin: 0 0 12px; font-size: 13px; opacity: .75; }
   .drawer .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px; }
   .drawer .cell { position: relative; display: flex; justify-content: center; }
   .drawer .app { width: 104px; }
-  .drawer .pin { position: absolute; top: 2px; right: calc(50% - 41px); width: 26px; height: 26px; padding: 0; border-radius: 50%;
-    display: grid; place-items: center; cursor: pointer; background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.3); }
-  .drawer .pin svg { width: 13px; height: 13px; stroke: #fff; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .drawer .pin.on { background: #2563eb; border-color: #93c5fd; }
-  .drawer .pin.on svg { fill: #fff; }
-  .drawer .pin:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
   /* angemeldet: Symbol oben rechts mit Menü */
   .ich { position: relative; }
@@ -141,14 +145,10 @@
   .ichmenu svg { width: 15px; height: 15px; stroke: #fff; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
   @media (max-width: 640px) {
-    .apps { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; gap: 2px; padding: 8px; border-radius: 20px; }
-    .app { width: auto; padding: 8px 2px 6px; }
-    .tile { width: 50px; height: 50px; border-radius: 14px; }
-    .name { font-size: 11.5px; }
+    .apps { gap: 2px; padding: 8px; border-radius: 20px; }
     #ichName { display: none; }
     .drawer .grid { grid-template-columns: repeat(4, 1fr); }
     .drawer .app { width: auto; }
-    .drawer .pin { right: calc(50% - 38px); }
     .ava { margin: -4px -6px; }
     .corners #credit { max-width: 60vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   }
@@ -238,13 +238,30 @@ const COLORS = [
   ['#a3e635', '#65a30d'], ['#94a3b8', '#475569'],
 ];
 const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.app}</svg>`;
+// The portal's applications (portal-apps.js, shared with the launcher module): loaded once, merged
+// in front of the own list; they are not stored in config/apps.json and not edited here.
+const PORTAL = import('./portal-apps.js').catch(() => null);
+let portal = [], portalVersion = null;
+const own = () => apps.filter((a) => !a.portal);
+// The portal's applications anew, now and then and when the page becomes visible: drawn again only
+// when the portal says they changed.
+async function recheckPortal() {
+  const lib = await PORTAL;
+  if (!lib) return;
+  const state = await lib.portalState();
+  if (state.version === portalVersion) return;
+  portalVersion = state.version;
+  portal = state.apps;
+  apps = [...portal, ...own()];
+  render();
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // --- apps ---------------------------------------------------------------------------------------
 // An app has either url, or port (+ path) on the host this page was opened with (IP or name).
 // ?host=… points the tiles at another machine (for testing the page elsewhere)
 const HOST = new URLSearchParams(location.search).get('host') || location.hostname;
-const hrefOf = (a) => a.url || `http://${HOST}${a.port && a.port !== 80 ? ':' + a.port : ''}${a.path || '/'}`;
+const hrefOf = (a) => a.portal ? a.href : a.url || `http://${HOST}${a.port && a.port !== 80 ? ':' + a.port : ''}${a.path || '/'}`;
 let apps = [];
 
 // The list lives in config/apps.json (written by the settings dialog with PUT); apps.json next to
@@ -254,7 +271,13 @@ const tileOf = (a) => {
   const [c1, c2] = Array.isArray(a.color) ? a.color : COLORS.at(-1);
   return `<span class="tile" style="background:linear-gradient(145deg,${esc(c1)},${esc(c2)})">${svg(a.icon)}</span>`;
 };
-const appHtml = (a, i) => `<a class="app" href="${esc(hrefOf(a))}" title="${esc(a.info || a.name)}" data-i="${i}">
+// In the browser an app opens in its own tab; started from the home screen (no tabs there) it stays
+// in the same full-screen window, since iOS would show a new window as a sheet with a bar on top.
+const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const TARGET = STANDALONE ? '' : ' target="_blank" rel="noopener"';
+// a page of the portal opens in the portal's window (also out of the portal's frame), a tab in a new one
+const targetOf = (a) => a.portal ? (a.tab ? ' target="_blank" rel="noopener"' : ' target="_top"') : TARGET;
+const appHtml = (a, i) => `<a class="app" href="${esc(hrefOf(a))}"${targetOf(a)} title="${esc(a.info || a.name)}" data-i="${i}">
       ${tileOf(a)}<span class="name">${esc(a.name)}</span></a>`;
 
 async function getJson(url) {
@@ -265,22 +288,48 @@ async function getJson(url) {
   return list;
 }
 async function loadApps() {
-  try { apps = await getJson(CONFIG); } catch { apps = await getJson('apps.json').catch(() => []); }
+  let list;
+  try { list = await getJson(CONFIG); } catch { list = await getJson('apps.json').catch(() => []); }
+  const lib = await PORTAL;
+  if (lib) {
+    Object.entries(lib.PORTAL_ICONS).forEach(([k, v]) => { if (!ICONS[k]) ICONS[k] = v; });
+    const state = await lib.portalState();
+    portal = state.apps;
+    portalVersion = state.version;
+  }
+  apps = [...portal, ...list];
   await loadPrefs(await ME);
   render();
 }
 const GRID = '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>';
 const PIN = '<path d="M12 17v5"/><path d="M5 17h14v-1.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2z"/>';
+// Sizes of the bar, largest first; the first one where all favourites (plus "Alle Apps") fit is used.
+const DOCK_SIZES = [
+  { item: 104, tile: 54, icon: 28, font: 13 }, { item: 92, tile: 50, icon: 26, font: 12.5 },
+  { item: 82, tile: 46, icon: 24, font: 12 }, { item: 74, tile: 42, icon: 22, font: 11.5 }, { item: 66, tile: 38, icon: 20, font: 11 },
+];
+function fitDock(el, n) {
+  const cs = getComputedStyle(el), gap = parseFloat(cs.columnGap) || 0;
+  const pageW = document.querySelector('.page').clientWidth - 36;                 // page padding
+  const inner = Math.min(1100, pageW) - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
+  const fits = (sz) => Math.floor((inner + gap) / (sz.item + gap));
+  // shrink only as far as all apps fit; if they do not fit anyway, keep a readable size (on phones the smallest)
+  const size = DOCK_SIZES.find((sz) => fits(sz) >= n + 1) || DOCK_SIZES[innerWidth <= 640 ? 4 : 2];
+  for (const [k, v] of Object.entries(size)) el.style.setProperty('--' + k, v + 'px');
+  return Math.max(0, Math.min(n, fits(size) - 1));                               // apps shown, besides "Alle Apps"
+}
 function render(check = true) {
-  const el = document.getElementById('apps');
-  el.innerHTML = dockApps().map((i) => appHtml(apps[i], i)).join('') +
+  const el = document.getElementById('apps'), dock = dockApps();
+  const shown = dock.slice(0, fitDock(el, dock.length));
+  el.innerHTML = shown.map((i) => appHtml(apps[i], i)).join('') +
     `<button class="app" id="alle" title="Alle Anwendungen" aria-haspopup="dialog"><span class="tile alle"><svg viewBox="0 0 24 24">${GRID}</svg></span><span class="name">Alle Apps</span></button>`;
   el.hidden = false;
   if (drawer.open) drawerView();
   if (check) checkAll(); else paintUp();
 }
+let fitTimer; addEventListener('resize', () => { clearTimeout(fitTimer); fitTimer = setTimeout(() => render(false), 120); });
 async function saveApps() {
-  const r = await fetch(CONFIG, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(apps, null, 1) + '\n' });
+  const r = await fetch(CONFIG, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(own(), null, 1) + '\n' });
   if (!r.ok) throw new Error(`Speichern fehlgeschlagen (${r.status})`);
 }
 
@@ -293,7 +342,7 @@ async function up(url) {
 let upState = [];
 async function checkAll() {
   const list = apps;
-  const res = await Promise.all(list.map((a) => up(hrefOf(a))));
+  const res = await Promise.all(list.map((a) => a.portal || up(hrefOf(a))));
   if (list === apps) { upState = res; paintUp(); }
 }
 function paintUp() {
@@ -311,12 +360,12 @@ function paintUp() {
 // prefs = { dock: [Adresse, …] } in Reihenfolge der Leiste; null = noch nichts gewählt, dann alle.
 const PREFS = '/.anmeldung/einstellungen', LOCAL = 'startseite.prefs';
 let prefs = null, prefsServer = false;
-const idOf = (a) => a.url || `${a.port ?? 80}${a.path || ""}`;   // unabhängig vom Rechnernamen
+const idOf = (a) => a.portal ? a.id : a.url || `${a.port ?? 80}${a.path || ""}`;   // unabhängig vom Rechnernamen
 const dockApps = () => (prefs && Array.isArray(prefs.dock))
   ? prefs.dock.map((id) => apps.findIndex((a) => idOf(a) === id)).filter((i) => i >= 0)
   : apps.map((_, i) => i);
 async function loadPrefs(me) {
-  if (me) {
+  if (me && !me.portal) {
     try {
       const r = await fetch(PREFS, { cache: 'no-store' });
       if (r.ok) { prefs = await r.json(); prefsServer = true; return; }
@@ -334,28 +383,24 @@ async function savePrefs() {
 
 const drawer = document.getElementById('drawer'), dbox = document.getElementById('drawer-in');
 function drawerView() {
-  const dock = new Set(dockApps());
   dbox.innerHTML = `<header><h2>Alle Anwendungen</h2><button class="btn icon" id="drawer-zu" aria-label="Schließen">✕</button></header>
-    <div class="body"><p class="hint">Mit der Nadel legst du eine Anwendung in deine Leiste unten.${prefsServer ? '' : ' Ohne Anmeldung gilt das nur in diesem Browser.'}</p>
-    <div class="grid">${apps.map((a, i) => `<div class="cell">${appHtml(a, i)}<button class="pin${dock.has(i) ? ' on' : ''}" data-pin="${i}"
-      aria-pressed="${dock.has(i)}" aria-label="${esc(a.name)} in der Leiste" title="${dock.has(i) ? 'Aus der Leiste nehmen' : 'In die Leiste legen'}"><svg viewBox="0 0 24 24">${PIN}</svg></button></div>`).join('')}</div></div>`;
+    <div class="body"><div class="grid">${apps.map((a, i) => `<div class="cell">${appHtml(a, i)}</div>`).join('')}</div></div>`;
   paintUp();
 }
 document.getElementById('apps').addEventListener('click', (e) => {
   if (!e.target.closest('#alle')) return;
   drawerView(); drawer.showModal();
 });
-drawer.addEventListener('click', async (e) => {
-  if (e.target === drawer || e.target.closest('#drawer-zu')) { drawer.close(); return; }
-  const b = e.target.closest('[data-pin]'); if (!b) return;
-  const id = idOf(apps[Number(b.dataset.pin)]);
-  const cur = dockApps().map((i) => idOf(apps[i]));
-  const before = prefs;
+drawer.addEventListener('click', (e) => {
+  if (e.target === drawer || e.target.closest('#drawer-zu')) drawer.close();
+});
+/** Favourites (the apps in the bar) are chosen in the settings: puts app i in or out of the bar. */
+async function togglePin(i) {
+  const id = idOf(apps[i]), cur = dockApps().map((k) => idOf(apps[k])), before = prefs;
   prefs = { ...(prefs || {}), dock: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] };
   render(false);
-  document.querySelector(`[data-pin="${b.dataset.pin}"]`)?.focus();
   try { await savePrefs(); } catch (err) { prefs = before; render(false); say(err.message, true); }
-});
+}
 
 // --- clock --------------------------------------------------------------------------------------
 const fmtDate = new Intl.DateTimeFormat('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -374,25 +419,107 @@ const ROTATE_MS = 90_000;
 let pics = [], order = [], pos = 0, front = 0, timer;
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-function show(p) {
-  const img = new Image();
-  img.onload = () => {
-    const back = 1 - front, el = document.getElementById('bg' + back), old = document.getElementById('bg' + front);
-    el.style.backgroundImage = `url("${p.file}")`;
-    el.classList.add('on'); old.classList.remove('on'); front = back;
-    const c = document.getElementById('credit');
-    c.innerHTML = `<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Foto: ${esc(p.author)} · Unsplash`;
-    c.href = p.url;
-    // the next one, so the change is instant
-    const n = pics[order[(pos + 1) % order.length]]; if (n) new Image().src = n.file;
-  };
-  img.src = p.file;
+// Entries: { file } a photo, { file, depth } a photo moved in depth (Fake3D).
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FADE_MS = 1700;
+
+// --- Fake 3D: after "Fake 3D Image Effect with WebGL" by Yuri Artiukh (akella) for Codrops,
+// https://github.com/akella/fake3d — every pixel is read from where its depth shifts it.
+const FRAG = `precision mediump float;
+uniform vec4 resolution; uniform vec2 mouse; uniform vec2 threshold;
+uniform sampler2D image0; uniform sampler2D image1;
+vec2 mirrored(vec2 v) { vec2 m = mod(v, 2.); return mix(m, 2. - m, step(1., m)); }
+void main() {
+  vec2 uv = gl_FragCoord.xy / resolution.xy;
+  vec2 vUv = (uv - .5) * resolution.zw * .96 + .5;
+  vUv.y = 1. - vUv.y;
+  float d = texture2D(image1, mirrored(vUv)).r - .5;
+  gl_FragColor = texture2D(image0, mirrored(vUv + d * mouse / threshold));
+}`;
+class Fake3D {
+  constructor(canvas, img, depth) {
+    const gl = canvas.getContext('webgl', { antialias: false, alpha: false });
+    if (!gl) throw new Error('no WebGL');
+    this.gl = gl; this.canvas = canvas; this.aspect = img.naturalHeight / img.naturalWidth;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, 'attribute vec2 a; void main() { gl_Position = vec4(a, 0, 1); }'], [gl.FRAGMENT_SHADER, FRAG]]) {
+      const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+      gl.attachShader(p, sh);
+    }
+    gl.linkProgram(p); gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const a = gl.getAttribLocation(p, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    [img, depth].forEach((im, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, im);
+      gl.uniform1i(gl.getUniformLocation(p, 'image' + i), i);
+    });
+    this.u = Object.fromEntries(['resolution', 'mouse', 'threshold'].map((n) => [n, gl.getUniformLocation(p, n)]));
+    gl.uniform2f(this.u.threshold, 30, 20);
+    this.resize();
+  }
+  resize() {
+    const r = Math.min(devicePixelRatio || 1, 1.5), w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    this.canvas.width = Math.round(w * r); this.canvas.height = Math.round(h * r);
+    const [a1, a2] = h / w < this.aspect ? [1, (h / w) / this.aspect] : [(w / h) * this.aspect, 1];
+    this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    this.gl.uniform4f(this.u.resolution, this.canvas.width, this.canvas.height, a1, a2);
+  }
+  draw(x, y) { this.gl.uniform2f(this.u.mouse, x, y); this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4); }
+  destroy() { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
 }
-function next() {
+const scenes = new Set();
+addEventListener('resize', () => scenes.forEach((s) => s.resize()));
+// the view circles slowly by itself (one turn in CIRCLE_S seconds), no mouse
+const CIRCLE_S = 40;
+let look = [0, 0];
+function frame(now) {
+  const a = now / 1000 / CIRCLE_S * 2 * Math.PI;
+  look = [Math.cos(a) * 0.65, Math.sin(a) * 0.45];
+  scenes.forEach((s) => s.draw(look[0], look[1]));
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const loadImg = (src) => new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = src; });
+
+/** Puts p into the hidden layer, fades it in; resolves with how long it should stay (ms). */
+async function show(p) {
+  const back = 1 - front, el = document.getElementById('bg' + back), old = document.getElementById('bg' + front);
+  clear(el);
+  if (p.depth && !still) {
+    try {
+      const [img, depth] = await Promise.all([loadImg(p.file), loadImg(p.depth)]);
+      const c = document.createElement('canvas'); el.classList.add('fx'); el.append(c);
+      const f = new Fake3D(c, img, depth); el._fx = f; scenes.add(f); f.draw(look[0], look[1]);
+    } catch { clear(el); await loadImg(p.file).catch(() => {}); el.style.backgroundImage = `url("${p.file}")`; }
+  } else {
+    await loadImg(p.file).catch(() => {}); el.style.backgroundImage = `url("${p.file}")`;
+  }
+  el.classList.add('on'); old.classList.remove('on'); front = back;
+  setTimeout(() => { if (!old.classList.contains('on')) clear(old); }, FADE_MS + 100);
+  const c = document.getElementById('credit');
+  const cam = '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
+  if (p.url) { c.innerHTML = `${cam}Foto: ${esc(p.author)} · Unsplash`; c.href = p.url; }
+  else { c.innerHTML = `${cam}${esc(p.title || '')}`; c.removeAttribute('href'); }
+  // the next one, so the change is quick
+  const n = pics[order[(pos + 1) % order.length]];
+  if (n) for (const f of [n.file, n.depth].filter(Boolean)) new Image().src = f;
+  return ROTATE_MS;
+}
+function clear(el) {
+  if (el._fx) { scenes.delete(el._fx); el._fx.destroy(); el._fx = null; }
+  el.innerHTML = ''; el.style.backgroundImage = ''; el.classList.remove('fx');
+}
+async function next() {
   if (!pics.length) return;
+  clearTimeout(timer);
   pos = (pos + 1) % order.length; if (pos === 0) shuffle(order);
-  show(pics[order[pos]]);
-  clearTimeout(timer); timer = setTimeout(next, ROTATE_MS);
+  const mine = pos, stay = await show(pics[order[pos]]);
+  if (mine === pos) timer = setTimeout(next, stay);
 }
 async function loadBackgrounds() {
   pics = await fetch('backgrounds.json').then((r) => r.json());
@@ -423,14 +550,17 @@ async function commit(change) {
 }
 
 function listView() {
+  const dock = new Set(dockApps());
   box.innerHTML = `<header><h2>Anwendungen</h2></header>
-    <div class="body"><div class="rows">${apps.map((a, i) => `
+    <div class="body"><p class="hint">Mit der Nadel legst du eine Anwendung in deine Leiste unten; was dort keinen Platz hat, steht unter „Alle Apps“.${prefsServer ? '' : ' Ohne Anmeldung gilt die Auswahl nur in diesem Browser.'}</p>
+    <div class="rows">${apps.map((a, i) => `
       <div class="row">${tileOf(a)}
         <div class="txt"><div class="t1">${esc(a.name)}</div><div class="t2">${esc(a.url || hrefOf(a))}${a.info ? ' · ' + esc(a.info) : ''}</div></div>
         <div class="acts">
-          <button class="btn icon" data-up="${i}" title="nach vorn" ${i ? '' : 'disabled'}>↑</button>
+          <button class="btn icon pin${dock.has(i) ? ' on' : ''}" data-pin="${i}" aria-pressed="${dock.has(i)}" aria-label="${esc(a.name)} in der Leiste" title="${dock.has(i) ? 'Aus der Leiste nehmen' : 'In die Leiste legen'}"><svg viewBox="0 0 24 24">${PIN}</svg></button>
+          ${a.portal ? '<span class="t2" title="kommt aus dem Portal">Portal</span>' : `<button class="btn icon" data-up="${i}" title="nach vorn" ${i > portal.length ? '' : 'disabled'}>↑</button>
           <button class="btn icon" data-down="${i}" title="nach hinten" ${i < apps.length - 1 ? '' : 'disabled'}>↓</button>
-          <button class="btn icon" data-edit="${i}" title="bearbeiten">✎</button>
+          <button class="btn icon" data-edit="${i}" title="bearbeiten">✎</button>`}
         </div>
       </div>`).join('') || '<div class="row"><div class="txt t2">Noch keine Anwendungen.</div></div>'}</div>
       <button class="btn add" data-new>＋ Anwendung hinzufügen</button>
@@ -494,33 +624,54 @@ box.addEventListener('click', async (e) => {
   if ('close' in b.dataset) dlg.close();
   else if ('new' in b.dataset) editView();
   else if (b.dataset.edit) editView(Number(b.dataset.edit));
+  else if (b.dataset.pin) { await togglePin(Number(b.dataset.pin)); listView(); box.querySelector(`[data-pin="${b.dataset.pin}"]`)?.focus(); }
   else if (b.dataset.up || b.dataset.down) {
     const i = Number(b.dataset.up ?? b.dataset.down), j = b.dataset.up ? i - 1 : i + 1;
     if (await commit(() => { [apps[i], apps[j]] = [apps[j], apps[i]]; })) listView();
   }
 });
 document.getElementById('settings').addEventListener('click', async () => {
-  try { apps = await getJson(CONFIG); render(); } catch { /* keep what we have */ }
+  try { apps = [...portal, ...(await getJson(CONFIG))]; render(); } catch { /* keep what we have */ }
   listView(); dlg.showModal();
 });
 dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 
 document.getElementById('next').addEventListener('click', next);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAll(); });
+// A home-screen app keeps the page in memory for days: when the page on the server changed, load it anew.
+let pageTag = null;
+async function newVersion() {
+  try {
+    const r = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' });
+    const tag = r.headers.get('etag') || r.headers.get('last-modified');
+    if (!tag) return false;
+    if (pageTag && tag !== pageTag && !dlg.open) { location.reload(); return true; }
+    pageTag = tag;
+  } catch { /* offline: keep the page */ }
+  return false;
+}
+newVersion();
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && !(await newVersion())) { checkAll(); recheckPortal(); } });
 tick();
 loadBackgrounds();
 const ME = loadMe();
 loadApps();
-setInterval(checkAll, 60_000);
+setInterval(() => { newVersion(); checkAll(); recheckPortal(); }, 60_000);
 // Angemeldet? Caddy liefert unter /.anmeldung/ich den Benutzer, den Authelia bestätigt hat.
-// Über die alte Adresse mit Port gibt es das nicht: dann bleibt das Symbol aus.
+// Im Portal sagt es dessen Session-Endpunkt (aus dem Anmelde-Token); Konto und Abmelden gibt es
+// dann im Portal selbst, das Menü führt dorthin.
+// Über die alte Adresse mit Port gibt es beides nicht: dann bleibt das Symbol aus.
 async function loadMe() {
-  let me;
+  let me = null, inPortal = false;
   try {
     const r = await fetch('/.anmeldung/ich', { cache: 'no-store' });
-    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return null;
-    me = await r.json();
-  } catch { return null; }
+    if (r.ok && (r.headers.get('content-type') || '').includes('json')) me = await r.json();
+  } catch { /* das Portal fragen */ }
+  if (!me || !me.user) {
+    const lib = await PORTAL;
+    me = lib ? await lib.portalUser() : null;
+    inPortal = !!me;
+    if (me) me.portal = true; // die Vorlieben bleiben dann im Browser: /.anmeldung/ gibt es im Portal nicht
+  }
   if (!me || !me.user) return null;
   const name = me.name || me.user;
   const ini = name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
@@ -530,8 +681,14 @@ async function loadMe() {
   $('ichName').textContent = name;
   $('ichVoll').textContent = name;
   $('ichInfo').textContent = [me.email, me.groups && 'Gruppen: ' + me.groups.split(',').join(', ')].filter(Boolean).join(' · ');
-  $('ichKonto').href = `https://konten.${base}/`;
-  $('ichAus').href = `https://anmelden.${base}/logout?rd=${encodeURIComponent(location.origin + '/')}`;
+  if (inPortal) {
+    $('ichKonto').href = '/';
+    $('ichKonto').lastChild.textContent = 'Zum Portal';
+    $('ichAus').style.display = 'none';
+  } else {
+    $('ichKonto').href = `https://konten.${base}/`;
+    $('ichAus').href = `https://anmelden.${base}/logout?rd=${encodeURIComponent(location.origin + '/')}`;
+  }
   $('ichBtn').title = `Angemeldet als ${name}`;
   const btn = $('ichBtn'), menu = $('ichMenu');
   const zu = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
