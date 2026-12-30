@@ -1,7 +1,7 @@
 {
   "id": "view.launcher",
   "name": "Launcher",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Die Startseite von pi-start im Portal: Uhr, Bilder und eine Leiste mit den Anwendungen des Portals und eigenen Links, je Benutzer eingerichtet",
   "entry": "index.js",
   "exports": {},

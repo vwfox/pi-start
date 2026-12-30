@@ -24,6 +24,8 @@ import {
 import { COLORS, ICONS, type Color } from './icons';
 import { RECHECK_MS } from '../../html/portal-apps.js';
 import { Fake3D } from './fake3d';
+import { NotificationView } from './notifications';
+import { Inbox } from './inbox';
 
 /** What the launcher needs from the portal */
 export interface LauncherHost {
@@ -132,6 +134,8 @@ export class Launcher {
   private rotate?: ReturnType<typeof setTimeout>;
   private frameId = 0;
   private note?: HTMLElement;
+  private notifications?: NotificationView;
+  private inbox?: Inbox;
   private readonly still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   private readonly offs: Array<() => void> = [];
   private alive = true;
@@ -144,6 +148,8 @@ export class Launcher {
     body.className = 'launcher-body';
     body.innerHTML = BODY;
     root.append(body);
+    this.notifications = new NotificationView(root, body, (path, init) => this.host.call(path, init));
+    this.inbox = new Inbox(root, body, (path, init) => this.host.call(path, init), this.notifications);
     this.wire();
     this.tick();
     void this.loadBackgrounds();
@@ -190,6 +196,8 @@ export class Launcher {
     this.urls.forEach((u) => URL.revokeObjectURL(u));
     this.offs.forEach((off) => off());
     this.note?.remove();
+    this.inbox?.destroy();
+    this.notifications?.destroy();
   }
 
   // --- tiles ------------------------------------------------------------------------------------

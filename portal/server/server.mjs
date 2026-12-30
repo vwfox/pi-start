@@ -6,6 +6,12 @@
 //   PUT  /api/prefs                       of their own, colours; 404 until they chose anything
 //   GET  /, …                             the start page as on the Pi, with its own list of apps
 //   PUT  /config/apps.json                (config/apps.json in the volume), for the route's page
+//   GET  /api/notifications               the notifications open for the signed-in user (JSON)
+//   GET  /api/notifications/stream        the same as Server-Sent Events, and every new one
+//   GET  /api/notifications/history       all of the user's notifications of the last 30 days, newest first
+//
+// On a port of its own (LAUNCHER_NOTIFY_PORT, route `notifications`), the DDSR service that
+// takes them in: notify and dismiss (ddsr.mjs, notifications.mjs).
 //
 // Who is signed in comes from the portal's token (Authorization: Bearer …): the gateway checked it
 // and the permission launcher.app:use before the call got here, so the server only reads `sub`.
@@ -14,8 +20,11 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
+import { Notifications, stream } from './notifications.mjs';
+import { announcementFromEnv, serveOperation } from './ddsr.mjs';
 
 const PORT = Number(process.env.LAUNCHER_PORT ?? 8098);
+const NOTIFY_PORT = Number(process.env.LAUNCHER_NOTIFY_PORT ?? 8099);
 const HTML = resolve(process.env.LAUNCHER_HTML ?? 'html');
 const DATA = resolve(process.env.LAUNCHER_DATA ?? '/data');
 const MAX_BODY = 256 * 1024;
@@ -32,16 +41,22 @@ const TYPES = {
   '.svg': 'image/svg+xml',
 };
 
-/** The subject of a JWT, without checking it (the gateway did); undefined if there is none. */
-export function subjectOf(authorization) {
+/** Who a JWT names, without checking it (the gateway did): subject and user name; undefined if there is none. */
+export function whoOf(authorization) {
   const match = /^Bearer\s+([\w-]+)\.([\w-]+)\.[\w-]*$/i.exec(authorization ?? '');
   if (!match) return undefined;
   try {
     const payload = JSON.parse(Buffer.from(match[2], 'base64url').toString('utf-8'));
-    return typeof payload.sub === 'string' && payload.sub ? payload.sub : undefined;
+    if (typeof payload.sub !== 'string' || !payload.sub) return undefined;
+    return { sub: payload.sub, name: typeof payload.preferred_username === 'string' ? payload.preferred_username : undefined };
   } catch {
     return undefined;
   }
+}
+
+/** The subject of a JWT, without checking it (the gateway did); undefined if there is none. */
+export function subjectOf(authorization) {
+  return whoOf(authorization)?.sub;
 }
 
 /** The file of a user's choices: a hash of the subject, so no name of a user is a file name. */
@@ -114,12 +129,22 @@ async function serveStatic(response, path, method) {
   }
 }
 
-async function handle(request, response) {
+async function handle(request, response, notifications) {
   const url = new URL(request.url ?? '/', 'http://launcher');
   const path = url.pathname;
   const method = request.method ?? 'GET';
 
   if (path === '/api/health') return send(response, 200, 'ok');
+
+  if (path === '/api/notifications' || path === '/api/notifications/stream' || path === '/api/notifications/history') {
+    if (method !== 'GET') return send(response, 405, 'nur GET', undefined, { allow: 'GET' });
+    const who = whoOf(request.headers.authorization);
+    if (!who) return send(response, 401, 'Ohne Anmeldung keine Benachrichtigungen');
+    if (path === '/api/notifications/stream') return stream(request, response, notifications, who);
+    if (path === '/api/notifications/history')
+      return send(response, 200, JSON.stringify(notifications.history(who)), TYPES['.json'], { 'cache-control': 'no-store' });
+    return send(response, 200, JSON.stringify(notifications.list(who)), TYPES['.json'], { 'cache-control': 'no-store' });
+  }
 
   if (path === '/api/prefs') {
     const subject = subjectOf(request.headers.authorization);
@@ -174,21 +199,49 @@ async function handle(request, response) {
   return serveStatic(response, path, method);
 }
 
-/** Starts the server; resolves with it once it listens. */
-export function start(port = PORT) {
-  const server = createServer((request, response) => {
-    handle(request, response).catch((e) => {
+/** Answers a request with 500 if the handler fails */
+function guarded(handler, what) {
+  return (request, response) =>
+    handler(request, response).catch((e) => {
       console.error(e);
-      if (!response.headersSent) send(response, 500, 'Fehler im Launcher');
+      if (!response.headersSent) send(response, 500, `Fehler im ${what}`);
       else response.end();
     });
+}
+
+/**
+ * Starts the server of the page and the one of the notification service; resolves with the first
+ * once both listen. The second hangs on it as `notify`, the notifications as `notifications`.
+ */
+export async function start(port = PORT, notifyPort = port === 0 ? 0 : NOTIFY_PORT) {
+  const notifications = new Notifications({ file: join(DATA, 'notifications.json') });
+  const server = createServer(guarded((q, r) => handle(q, r, notifications), 'Launcher'));
+  const notify = createServer(guarded((q, r) => serveOperation(q, r, notifications), 'Benachrichtigungsdienst'));
+  await Promise.all([
+    new Promise((ok) => server.listen(port, '0.0.0.0', ok)),
+    new Promise((ok) => notify.listen(notifyPort, '0.0.0.0', ok)),
+  ]);
+  server.on('close', () => {
+    notify.close();
+    notifications.close();
   });
-  return new Promise((ok) => server.listen(port, '0.0.0.0', () => ok(server)));
+  return Object.assign(server, { notify, notifications });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const server = await start();
-  console.log(`launcher on :${PORT}, pictures from ${HTML}, choices in ${DATA}`);
-  // podman stops the pod with SIGTERM; as pid 1 node would ignore it without a handler
-  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)));
+  console.log(`launcher on :${PORT}, notifications on :${NOTIFY_PORT}, pictures from ${HTML}, choices in ${DATA}`);
+  const announcement = announcementFromEnv();
+  if (announcement) announcement.start();
+  else console.log('DDSR: no LAUNCHER_DDSR_URL and LAUNCHER_PUBLIC_URL, the notification service is not announced');
+  // podman stops the pod with SIGTERM; as pid 1 node would ignore it without a handler.
+  // First withdraw at the broker, then close: a caller never finds a service that is gone.
+  for (const signal of ['SIGTERM', 'SIGINT'])
+    process.on(signal, async () => {
+      await announcement?.stop();
+      server.closeAllConnections?.();
+      server.notify.closeAllConnections?.();
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref();
+    });
 }
