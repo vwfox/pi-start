@@ -7,12 +7,24 @@
  * - "Leeren" clears the list in this browser only: the server keeps the history for everybody.
  * - New ones and dismissals arrive live, through the stream of NotificationView.
  */
-import type { Message } from './messages';
+import { ACKNOWLEDGE, orderedMessages, tucked, type Message } from './messages';
 import { ICON, LABEL, type Call, type Notification, type NotificationView } from './notifications';
 
 export const HISTORY = '/api/notifications/history';
 const SEEN = 'portal.launcher.seen';
 const CLEARED = 'portal.launcher.cleared';
+const TAB = 'portal.launcher.tab';
+
+/** The two tabs: the notifications, and the messages that wait for a button */
+export type Tab = 'notifications' | 'open';
+
+/** Which entries a tab lists: the notifications; the messages, the open ones apart, urgent ones first */
+export function ofTab<T extends Entry>(list: T[], tab: Tab, now = Date.now()): { open: T[]; done: T[] } {
+  if (tab === 'notifications') return { open: list.filter((n) => !('persistent' in n)), done: [] };
+  const messages = list.filter((n) => 'persistent' in n).sort((a, b) => b.created - a.created);
+  // the open ones as on the start page: urgent ones first
+  return { open: orderedMessages(messages.filter((n) => stateOf(n, now) === 'open') as unknown as Message[]) as unknown as T[], done: messages.filter((n) => stateOf(n, now) !== 'open') };
+}
 
 const BELL = '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>';
 const BACK = '<path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>';
@@ -63,7 +75,23 @@ const CSS = `
 .inbox>header{display:flex;align-items:center;gap:10px;max-width:760px;width:100%;margin:0 auto;padding:2px 0 14px}
 .inbox h2{margin:0;font-size:22px;font-weight:600;flex:1;text-shadow:0 1px 3px rgba(0,0,0,.4)}
 .inbox>header .pill{font-size:12.5px}
+.inbox>header .pill[hidden]{display:none}
 .inbox h2 small{font-size:13px;font-weight:400;opacity:.65;margin-left:8px}
+.inbox .tabs{display:flex;gap:4px;max-width:760px;width:100%;margin:0 auto 14px;padding:4px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);width:fit-content;align-self:center}
+.inbox .tabs button{appearance:none;border:0;border-radius:999px;padding:7px 16px;font:inherit;font-size:13.5px;font-weight:600;color:#fff;background:transparent;opacity:.75;cursor:pointer;display:flex;align-items:center;gap:7px}
+.inbox .tabs button:hover{opacity:1}
+.inbox .tabs button[aria-selected="true"]{background:rgba(255,255,255,.18);opacity:1}
+.inbox .tabs button:focus-visible{outline:2px solid rgba(255,255,255,.6);outline-offset:1px}
+.inbox .tabs .count{min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#ef4444;font-size:11px;line-height:18px;text-align:center}
+.inbox .tabs .count[hidden]{display:none}
+.inbox .item .acts{grid-column:2/4;display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.inbox .item .acts button{appearance:none;border:0;border-radius:999px;padding:8px 15px;font:inherit;font-size:13.5px;font-weight:600;color:#fff;background:rgba(255,255,255,.14);cursor:pointer}
+.inbox .item .acts button:hover,.inbox .item .acts button:focus-visible{background:rgba(255,255,255,.26);outline:none}
+.inbox .item .acts button.away{background:transparent;border:1px solid rgba(255,255,255,.22);margin-left:auto}
+.inbox .chip.tucked{background:rgba(148,163,184,.25)}
+.inbox .item .acts button.main{background:rgba(255,255,255,.92);color:#0f172a}
+.inbox .item .acts button:disabled{opacity:.5;cursor:default}
+.inbox .item .fail{grid-column:2/4;font-size:12px;color:#fecaca}
 .inbox .list{flex:1;overflow:auto;max-width:760px;width:100%;margin:0 auto;padding-bottom:20px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
 .inbox .list:focus{outline:none}
 .inbox .day{position:sticky;top:0;z-index:1;margin:14px 0 8px;font-size:12.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.7;text-shadow:0 1px 3px rgba(0,0,0,.5)}
@@ -99,6 +127,11 @@ export class Inbox {
   private list: Entry[] = [];
   private loaded = false;
   private open = false;
+  /** The tab shown; until the user picks one, the open messages when there are any */
+  private tab?: Tab = (() => {
+    const t = localStorage.getItem(TAB);
+    return t === 'open' || t === 'notifications' ? t : undefined;
+  })();
   private readonly offs: Array<() => void> = [];
 
   constructor(
@@ -120,7 +153,11 @@ export class Inbox {
         <button class="pill" id="inbox-clear" title="Die Liste in diesem Browser leeren">Leeren</button>
         <button class="pill" id="inbox-back" title="Zur Startseite" aria-label="Zur Startseite"><svg viewBox="0 0 24 24">${BACK}</svg></button>
       </header>
-      <div class="list" id="inbox-list" tabindex="-1"></div>
+      <div class="tabs" role="tablist" aria-label="Art">
+        <button type="button" role="tab" id="tab-notifications" data-tab="notifications" aria-controls="inbox-list">Benachrichtigungen</button>
+        <button type="button" role="tab" id="tab-open" data-tab="open" aria-controls="inbox-list">Offen<span class="count" hidden></span></button>
+      </div>
+      <div class="list" id="inbox-list" tabindex="-1" role="tabpanel"></div>
       <p class="hint">Nach links wischen oder → für die Startseite</p>`;
     body.append(this.pane);
 
@@ -137,6 +174,21 @@ export class Inbox {
     this.on(this.bell, 'click', () => this.show(true));
     this.on(this.pane.querySelector('#inbox-back')!, 'click', () => this.show(false));
     this.on(this.pane.querySelector('#inbox-clear')!, 'click', () => this.clear());
+    this.on(this.pane.querySelector('.tabs')!, 'click', (e) => {
+      const tab = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab as Tab | undefined;
+      if (tab) this.pick(tab);
+    });
+    this.on(this.pane.querySelector('.tabs')!, 'keydown', (e) => {
+      const k = (e as KeyboardEvent).key;
+      if (k !== 'ArrowLeft' && k !== 'ArrowRight') return;
+      // the arrows go from tab to tab here, not from page to page
+      e.stopPropagation();
+      e.preventDefault();
+      this.pick(this.current() === 'open' ? 'notifications' : 'open');
+      this.pane.querySelector<HTMLElement>(`#tab-${this.current()}`)!.focus();
+    });
+    this.on(this.pane.querySelector('#inbox-list')!, 'click', (e) => void this.onAction(e));
+    this.on(tucked, 'change', () => this.render());
     this.wireGestures();
     if (view) {
       const listener = (e: { event: string; data: unknown }) => this.onEvent(e);
@@ -206,6 +258,50 @@ export class Inbox {
     this.render();
   }
 
+  /** The tab shown */
+  private current(): Tab {
+    if (this.tab) return this.tab;
+    return ofTab(this.list, 'open').open.length ? 'open' : 'notifications';
+  }
+
+  /** Opens the page on the open messages */
+  showOpen(): void {
+    this.pick('open');
+    this.show(true);
+  }
+
+  private pick(tab: Tab): void {
+    this.tab = tab;
+    try {
+      localStorage.setItem(TAB, tab);
+    } catch {
+      /* private mode */
+    }
+    this.render();
+    this.pane.querySelector<HTMLElement>('#inbox-list')!.scrollTop = 0;
+  }
+
+  /** A button of an open message: acknowledges it with that one, for everybody */
+  private async onAction(e: Event): Promise<void> {
+    const button = (e.target as HTMLElement).closest<HTMLButtonElement>('.acts button');
+    const item = button?.closest<HTMLElement>('.item');
+    const id = item?.dataset.id;
+    if (!button || !item || !id) return;
+    if (button.dataset.tuck) return tucked.set(id, button.dataset.tuck === 'away');
+    const buttons = [...item.querySelectorAll<HTMLButtonElement>('.acts button')];
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      const r = await this.call(`${ACKNOWLEDGE}?id=${encodeURIComponent(id)}&action=${encodeURIComponent(button.dataset.action ?? '')}`, { method: 'POST' });
+      // 404: cleared in the meantime
+      if (!r.ok && r.status !== 404) throw new Error(String(r.status));
+      await this.load();
+    } catch {
+      buttons.forEach((b) => (b.disabled = false));
+      item.querySelector('.fail')?.remove();
+      item.append(Object.assign(document.createElement('div'), { className: 'fail', textContent: 'Hat nicht geklappt – bitte nochmal versuchen' }));
+    }
+  }
+
   private visible(): Entry[] {
     const cleared = Number(localStorage.getItem(CLEARED) ?? 0) || 0;
     return this.list.filter((n) => n.created > cleared);
@@ -220,16 +316,33 @@ export class Inbox {
     badge.hidden = unread === 0;
     badge.textContent = unread > 99 ? '99+' : String(unread);
     this.bell.title = unread ? `Alle Benachrichtigungen (${unread} neu)` : 'Alle Benachrichtigungen';
-    this.pane.querySelector('#inbox-n')!.textContent = items.length ? String(items.length) : '';
-    this.pane.querySelector<HTMLButtonElement>('#inbox-clear')!.hidden = !items.length;
+    const tab = this.current();
+    // the open messages count even when they were cleared from the list in this browser
+    const { open: waiting } = ofTab(this.list, 'open', now);
+    const count = this.pane.querySelector<HTMLElement>('.tabs .count')!;
+    count.hidden = !waiting.length;
+    count.textContent = String(waiting.length);
+    for (const b of this.pane.querySelectorAll<HTMLElement>('.tabs [data-tab]')) {
+      b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+      b.tabIndex = b.dataset.tab === tab ? 0 : -1;
+    }
     const box = this.pane.querySelector<HTMLElement>('#inbox-list')!;
-    if (!items.length) {
-      box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24">${BELL}</svg>Keine Benachrichtigungen</div>`;
+    box.setAttribute('aria-labelledby', `tab-${tab}`);
+    const { open, done } = tab === 'open' ? { open: waiting, done: ofTab(items, 'open', now).done } : ofTab(items, 'notifications', now);
+    const shown = open.length + done.length;
+    this.pane.querySelector('#inbox-n')!.textContent = tab === 'notifications' && shown ? String(shown) : '';
+    this.pane.querySelector<HTMLButtonElement>('#inbox-clear')!.hidden = tab !== 'notifications' || !shown;
+    if (!shown) {
+      box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24">${BELL}</svg>${tab === 'open' ? 'Keine offenen Meldungen' : 'Keine Benachrichtigungen'}</div>`;
       return;
     }
     const time = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
     box.replaceChildren();
-    for (const group of byDay(items, now)) {
+    const groups =
+      tab === 'open'
+        ? [...(open.length ? [{ day: 'Offen', items: open }] : []), ...(done.length ? [{ day: 'Erledigt', items: done }] : [])]
+        : byDay(open, now);
+    for (const group of groups) {
       const h = document.createElement('h3');
       h.className = 'day';
       h.textContent = group.day;
@@ -238,11 +351,12 @@ export class Inbox {
         const state = stateOf(n, now);
         const el = document.createElement('article');
         el.className = `item ${n.urgency} ${state}`;
+        el.dataset.id = n.id;
         el.innerHTML = `<span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24">${ICON[n.urgency] ?? ICON.normal}</svg></span>
           <div class="t"></div><time class="when"></time>${n.message ? '<div class="m"></div>' : ''}<div class="meta"></div>`;
         el.querySelector('.t')!.textContent = n.title;
         const when = el.querySelector('time')!;
-        when.textContent = time.format(n.created);
+        when.textContent = tab === 'open' && dayOf(n.created, now) !== 'Heute' ? `${dayOf(n.created, now)}, ${time.format(n.created)}` : time.format(n.created);
         when.dateTime = new Date(n.created).toISOString();
         if (n.message) el.querySelector('.m')!.textContent = n.message;
         const meta = el.querySelector('.meta')!;
@@ -253,13 +367,38 @@ export class Inbox {
           meta.append(c);
         };
         chip(LABEL[n.urgency] ?? n.urgency);
-        if (state === 'open') chip('aktiv', 'open');
+        if (state === 'open' && tab === 'notifications') chip('aktiv', 'open');
+        if ('persistent' in n && state === 'open' && tucked.has(n.id)) chip('ausgeblendet', 'tucked');
         if ('persistent' in n) {
           const at = (t: number) => (dayOf(t, now) === group.day ? time.format(t) : `${dayOf(t, now)}, ${time.format(t)}`);
-          if (n.acknowledged) chip(`bestätigt ${at(n.acknowledged)}${n.acknowledgedBy ? ` von ${n.acknowledgedBy}` : ''}`);
+          if (n.acknowledged)
+            chip(`${n.acknowledgedWith && n.acknowledgedWith !== 'Bestätigen' ? `„${n.acknowledgedWith}“` : 'bestätigt'} ${at(n.acknowledged)}${n.acknowledgedBy ? ` von ${n.acknowledgedBy}` : ''}`);
           if (n.cleared) chip(`beendet ${at(n.cleared)}`);
         } else if (state === 'dismissed') chip(`zurückgenommen ${time.format(n.dismissed!)}`);
         if (n.sender) meta.append(Object.assign(document.createElement('span'), { textContent: `von ${n.sender}` }));
+        if ('persistent' in n && state === 'open') {
+          const acts = document.createElement('div');
+          acts.className = 'acts';
+          const actions = n.acknowledgeable ? (n.actions?.length ? n.actions : ['Bestätigen']) : [];
+          actions.forEach((action, i) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = action;
+            b.dataset.action = action;
+            if (i === 0 && actions.length > 1) b.className = 'main';
+            acts.append(b);
+          });
+          // not an answer: only where this device shows it
+          const away = !tucked.has(n.id);
+          const t = document.createElement('button');
+          t.type = 'button';
+          t.className = 'away';
+          t.dataset.tuck = away ? 'away' : 'back';
+          t.textContent = away ? 'Ausblenden' : 'Auf Startseite';
+          t.title = away ? 'Nur noch hier zeigen, nicht auf der Startseite' : 'Wieder auf der Startseite zeigen';
+          acts.append(t);
+          el.append(acts);
+        }
         box.append(el);
       }
     }

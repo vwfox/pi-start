@@ -5,7 +5,7 @@ import type { AddressInfo, Server } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { contractXmi, MESSAGES, NOTIFICATIONS, ownerOf, providerXmi, valueEvent } from '../server/ddsr.mjs';
 import { MESSAGE_LIMITS, Messages, ORPHAN_DAYS } from '../server/messages.mjs';
-import { byDay, stateOf } from '../src/inbox';
+import { byDay, ofTab, stateOf } from '../src/inbox';
 import { orderedMessages, sinceOf, type Message } from '../src/messages';
 import { parseEvents } from '../src/notifications';
 
@@ -109,6 +109,42 @@ describe('a persistent message', () => {
     messages.raise(window, flow);
     acknowledge();
     expect(heard).toHaveLength(1);
+  });
+
+  it('has the buttons its sender named; each acknowledges, and the sender asks which', () => {
+    const { messages } = store();
+    messages.raise({ ...window, actions: ' Fenster geschlossen | Ignorieren ' }, flow);
+    const [n] = messages.list(anna);
+    expect(n.actions).toEqual(['Fenster geschlossen', 'Ignorieren']);
+    expect(messages.answer('window/kitchen', flow)).toBe('');
+    expect(messages.acknowledge(n.id, anna, 'Später')).toBe('no such action');
+    expect(messages.list(anna)).toHaveLength(1);
+    expect(messages.acknowledge(n.id, anna, 'Ignorieren')).toBe('done');
+    expect(messages.answer('window/kitchen', flow)).toBe('Ignorieren');
+    expect(messages.answer('window/kitchen', { owner: 'someone else' })).toBe('');
+    expect(messages.history(anna)[0]).toMatchObject({ acknowledgedWith: 'Ignorieren', acknowledgedBy: 'anna' });
+    // cleared since: the answer stays until the next one is raised
+    messages.clear('window/kitchen', flow);
+    expect(messages.answer('window/kitchen', flow)).toBe('Ignorieren');
+    messages.raise(window, flow);
+    expect(messages.answer('window/kitchen', flow)).toBe('');
+  });
+
+  it('has one button Bestätigen without actions, and acknowledges with the first without a choice', () => {
+    const { messages } = store();
+    messages.raise(window, flow);
+    const [n] = messages.list(anna);
+    expect(n.actions).toEqual(['Bestätigen']);
+    expect(messages.acknowledge(n.id, anna)).toBe('done');
+    expect(messages.answer('window/kitchen', flow)).toBe('Bestätigen');
+  });
+
+  it('refuses buttons that are too many or named twice', () => {
+    const { messages } = store();
+    expect(() => messages.raise({ ...window, actions: 'a|b|c|d|e' }, flow)).toThrow('at most 4 actions');
+    expect(() => messages.raise({ ...window, actions: 'a|a' }, flow)).toThrow('once');
+    messages.raise({ ...window, actions: '|' }, flow);
+    expect(messages.list(anna)[0].actions).toEqual(['Bestätigen']);
   });
 
   it('refuses what a sender got wrong', () => {
@@ -231,6 +267,17 @@ describe('the server', () => {
     acknowledged.close();
   });
 
+  it('acknowledges with the button a user chose, and tells the sender which on answer', async () => {
+    await operation('raise', { key: 'door', title: 'Tür offen', actions: 'Zu|Egal' });
+    const n = ((await (await asUser('/api/messages')).json()) as Message[]).find((m) => m.title === 'Tür offen')!;
+    expect(n.actions).toEqual(['Zu', 'Egal']);
+    expect(await (await operation('answer', { key: 'door' })).text()).toBe('');
+    expect((await asUser(`/api/messages/acknowledge?id=${n.id}&action=Nein`, { method: 'POST' })).status).toBe(400);
+    expect((await asUser(`/api/messages/acknowledge?id=${n.id}&action=Egal`, { method: 'POST' })).status).toBe(204);
+    expect(await (await operation('answer', { key: 'door' })).text()).toBe('Egal');
+    expect(await (await operation('clear', { key: 'door' })).text()).toBe('true');
+  });
+
   it('answers what is wrong, and nothing without a token', async () => {
     expect((await operation('raise', { title: 'ohne Schlüssel' })).status).toBe(400);
     expect((await fetch(`${service}/raise?key=k&title=t`)).status).toBe(405);
@@ -251,11 +298,11 @@ describe('the contract', () => {
   const options = { provider: 'app-launcher', host: 'http://p', basePath: '/n', issuer: 'http://i' };
 
   it('is one of its own beside the notifications, which stay as they are', () => {
-    expect(contractXmi(MESSAGES)).toContain('name="LauncherMessages" version="1.0.0"');
+    expect(contractXmi(MESSAGES)).toContain('name="LauncherMessages" version="1.1.0"');
     expect(contractXmi()).toBe(contractXmi(NOTIFICATIONS));
     const doc = providerXmi({ ...options, contract: MESSAGES });
     expect(doc).toContain('implementationId="node:app-launcher-messages:0"');
-    expect(doc.match(/binding="QUERY"/g)).toHaveLength(7);
+    expect(doc.match(/binding="QUERY"/g)).toHaveLength(9);
     expect(doc).toContain('name="acknowledged" method="GET" path="/acknowledged" operation="/1/@operations.2"');
     expect(doc).toContain(MESSAGES.body);
   });
@@ -277,7 +324,7 @@ describe('the contract', () => {
 });
 
 describe('the page', () => {
-  const message = (o: Partial<Message>): Message => ({ id: 'm', title: 't', urgency: 'normal', created: 0, persistent: true, acknowledgeable: true, ...o });
+  const message = (o: Partial<Message>): Message => ({ id: 'm', title: 't', urgency: 'normal', created: 0, persistent: true, acknowledgeable: true, actions: ['Bestätigen'], ...o });
 
   it('shows urgent ones first, then the one that holds the longest', () => {
     const list = [message({ id: 'new', created: 2 }), message({ id: 'old', created: 1 }), message({ id: 'urgent', created: 3, urgency: 'critical' })];
@@ -295,5 +342,19 @@ describe('the page', () => {
     expect(stateOf(message({ acknowledged: 1 }))).toBe('acknowledged');
     expect(stateOf(message({ acknowledged: 1, cleared: 2 }))).toBe('over');
     expect(byDay([message({ id: 'a', created: 1 }), message({ id: 'b', created: 2 })], 3)[0].items.map((n) => n.id)).toEqual(['b', 'a']);
+  });
+});
+
+describe('the tabs of the page of notifications', () => {
+  const message = (o: Partial<Message>): Message => ({ id: 'm', title: 't', urgency: 'normal', created: 0, persistent: true, acknowledgeable: true, actions: ['Bestätigen'], ...o });
+  const note = { id: 'n', title: 'n', urgency: 'normal' as const, created: 5, expires: 10, duration: 5 };
+
+  it('keep the notifications apart from the messages, the open ones urgent first, then the oldest', () => {
+    const list = [note, message({ id: 'old', created: 1 }), message({ id: 'done', created: 3, acknowledged: 4 }), message({ id: 'new', created: 2 })];
+    expect(ofTab(list, 'notifications', 0).open.map((n) => n.id)).toEqual(['n']);
+    const open = ofTab(list, 'open', 0);
+    expect(open.open.map((n) => n.id)).toEqual(['old', 'new']);
+    expect(ofTab([message({ id: 'calm', created: 1 }), message({ id: 'fire', created: 2, urgency: 'critical' })], 'open', 0).open.map((n) => n.id)).toEqual(['fire', 'calm']);
+    expect(open.done.map((n) => n.id)).toEqual(['done']);
   });
 });

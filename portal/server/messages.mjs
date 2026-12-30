@@ -6,8 +6,11 @@
 //                 sender's own; raising it again changes the message in place, never adds a second
 //   clear         the condition is over: the message goes away on every page
 //   acknowledged  the keys of the sender's messages as users acknowledge them
+//   answer        which button a user acknowledged the sender's message with
 //
-// A user acknowledges a message on the page, for everybody who sees it. It stays away until the
+// A user acknowledges a message on the page, for everybody who sees it, with one of the buttons its
+// sender named (`actions`, "Fenster geschlossen|Ignorieren"; without: one button "Bestätigen").
+// Every button acknowledges; which one, the sender asks with `answer`. It stays away until the
 // sender cleared it and raises it anew. A message the sender made not acknowledgeable has no
 // button, except when its sender has been silent for ORPHAN_DAYS: it may be gone for good.
 //
@@ -19,7 +22,9 @@ import { dirname } from 'node:path';
 import { HISTORY, isFor, LIMITS, Refused, text, urgencyOf } from './notifications.mjs';
 
 /** The longest key, and how many messages of one sender hold at a time */
-export const MESSAGE_LIMITS = { key: 200, perSender: 50 };
+export const MESSAGE_LIMITS = { key: 200, perSender: 50, actions: 4, action: 30 };
+/** The button of a message whose sender named none */
+export const DEFAULT_ACTION = 'Bestätigen';
 /** Without a word of its sender for so long, any message can be acknowledged */
 export const ORPHAN_DAYS = 7;
 const HOUR = 3600 * 1000;
@@ -32,6 +37,19 @@ function flag(name, value, fallback) {
   if (s === 'true' || s === '1') return true;
   if (s === 'false' || s === '0') return false;
   throw new Refused(`${name} must be true or false`);
+}
+
+/** The buttons a sender named, "A|B|C"; undefined for the one default button */
+export function actionsOf(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return undefined;
+  const list = String(value)
+    .split('|')
+    .map((a) => text(a, MESSAGE_LIMITS.action))
+    .filter(Boolean);
+  if (!list.length) return undefined;
+  if (list.length > MESSAGE_LIMITS.actions) throw new Refused(`at most ${MESSAGE_LIMITS.actions} actions`);
+  if (new Set(list).size !== list.length) throw new Refused('every action must be named once');
+  return list;
 }
 
 function keyOf(value) {
@@ -62,7 +80,7 @@ export class Messages {
 
   /**
    * The condition holds.
-   * @param {{key?: unknown, title?: unknown, message?: unknown, urgency?: unknown, user?: unknown, acknowledgeable?: unknown}} input
+   * @param {{key?: unknown, title?: unknown, message?: unknown, urgency?: unknown, user?: unknown, acknowledgeable?: unknown, actions?: unknown}} input
    * @param {{owner?: string, sender?: string}} [context] owner: whose keys these are (the token's subject); sender: the name shown
    * @returns {'active' | 'acknowledged'} whether the pages show it, or a user acknowledged it already
    */
@@ -76,6 +94,7 @@ export class Messages {
       urgency: urgencyOf(input.urgency),
       user: text(input.user, LIMITS.user) || undefined,
       acknowledgeable: flag('acknowledgeable', input.acknowledgeable, true),
+      actions: actionsOf(input.actions),
       sender: sender ? text(sender, LIMITS.sender) : undefined,
     };
     const now = this.#now();
@@ -88,7 +107,7 @@ export class Messages {
       this.#changed();
       return 'active';
     }
-    const changed = Object.entries(wanted).some(([k, v]) => n[k] !== v);
+    const changed = Object.entries(wanted).some(([k, v]) => JSON.stringify(n[k]) !== JSON.stringify(v));
     // a sender may raise it with every value of a sensor: that alone is written once an hour
     if (changed || now - n.updated >= HOUR) {
       Object.assign(n, wanted, { updated: now });
@@ -108,19 +127,34 @@ export class Messages {
   }
 
   /**
-   * A user acknowledges a message, for everybody.
-   * @returns {'done' | 'unknown' | 'refused'} done also when somebody else was faster
+   * A user acknowledges a message, for everybody, with one of its buttons.
+   * @param {string | null} [action] the button; none = the first
+   * @returns {'done' | 'unknown' | 'refused' | 'no such action'} done also when somebody else was faster
    */
-  acknowledge(id, who) {
+  acknowledge(id, who, action) {
     const n = this.#all.find((m) => m.id === id && !m.cleared && isFor(m, who));
     if (!n) return 'unknown';
     if (n.acknowledged) return 'done';
     if (!this.#acknowledgeable(n)) return 'refused';
+    const buttons = n.actions ?? [DEFAULT_ACTION];
+    const chosen = action ? String(action) : buttons[0];
+    if (!buttons.includes(chosen)) return 'no such action';
     n.acknowledged = this.#now();
+    n.acknowledgedWith = chosen;
     if (who?.name) n.acknowledgedBy = who.name;
     this.#changed();
     for (const s of this.#senders) if (s.owner === n.owner) s.send(n.key);
     return 'done';
+  }
+
+  /**
+   * Which button a user acknowledged the caller's message with: the latest message of this key,
+   * also when it was cleared since; empty while none was acknowledged.
+   */
+  answer(key, { owner = '' } = {}) {
+    const k = keyOf(key);
+    const n = this.#all.findLast((m) => m.owner === owner && m.key === k);
+    return n?.acknowledgedWith ?? '';
   }
 
   /** What a page of this user shows right now, oldest first */
@@ -168,7 +202,7 @@ export class Messages {
   /** What the page gets: without whom it is for and whose key it is */
   #shown(n) {
     const { user: _user, owner: _owner, key: _key, updated: _updated, ...rest } = n;
-    return { ...rest, persistent: true, acknowledgeable: this.#acknowledgeable(n) };
+    return { ...rest, persistent: true, acknowledgeable: this.#acknowledgeable(n), actions: n.actions ?? [DEFAULT_ACTION] };
   }
 
   #changed() {

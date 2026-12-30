@@ -11,7 +11,7 @@
 //   GET  /api/notifications/history       all of the user's notifications and persistent messages of
 //                                         the last 30 days, newest first
 //   GET  /api/messages                    the persistent messages that hold, for the signed-in user (JSON)
-//   POST /api/messages/acknowledge?id=    acknowledges one, for everybody
+//   POST /api/messages/acknowledge?id=&action=   acknowledges one with one of its buttons, for everybody
 //
 // On a port of its own (LAUNCHER_NOTIFY_PORT, route `notifications`), the DDSR services that
 // take them in: notify and dismiss (notifications.mjs), raise, clear and acknowledged
@@ -43,6 +43,7 @@ const TYPES = {
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
   '.svg': 'image/svg+xml',
 };
 
@@ -159,8 +160,9 @@ async function handle(request, response, notifications, messages) {
     const who = whoOf(request.headers.authorization);
     if (!who) return send(response, 401, 'Ohne Anmeldung keine Meldungen');
     if (wanted === 'GET') return send(response, 200, JSON.stringify(messages.list(who)), TYPES['.json'], { 'cache-control': 'no-store' });
-    const result = messages.acknowledge(url.searchParams.get('id'), who);
+    const result = messages.acknowledge(url.searchParams.get('id'), who, url.searchParams.get('action'));
     if (result === 'unknown') return send(response, 404, 'Die Meldung gibt es nicht mehr');
+    if (result === 'no such action') return send(response, 400, 'Diesen Knopf hat die Meldung nicht');
     if (result === 'refused') return send(response, 409, 'Diese Meldung nimmt nur ihr Absender zurück');
     return send(response, 204);
   }

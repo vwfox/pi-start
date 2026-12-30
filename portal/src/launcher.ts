@@ -28,6 +28,35 @@ import { NotificationView } from './notifications';
 import { Inbox } from './inbox';
 import { MessageView } from './messages';
 
+/** Manrope, the font of html/index.html: in the portal it comes through the route, with the token */
+const FONTS: Array<[file: string, range: string]> = [
+  ['fonts/manrope-latin.woff2', 'U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215'],
+  ['fonts/manrope-latin-ext.woff2', 'U+D, U+20, U+A0, U+100-113, U+116-12B, U+12E-130, U+134-137, U+139-13E, U+141-148, U+14A-14D, U+150-151, U+154-17E, U+192, U+1A0-1A1, U+1AF-1B0, U+218-21B, U+259, U+2C7, U+2DD, U+1E80-1E85, U+1E9E, U+1EF2-1EF9, U+2020, U+20A3, U+20A9-20AB, U+20AE, U+20B1, U+20B4, U+20B9-20BA, U+20BD, U+20BF'],
+  ['fonts/manrope-extra.woff2', 'U+2D8-2D9, U+2DB, U+2011, U+201F, U+2021, U+2030, U+2060, U+2070, U+2074-2079, U+2080-2089, U+2190, U+2192, U+21B5, U+2202, U+2205, U+220F, U+2211, U+221A, U+221E, U+222B, U+2248, U+2260, U+2264-2265, U+25CA, U+E001-E003, U+E007-E009, U+FB01-FB02'],
+];
+let fonts: Promise<void> | undefined;
+
+/**
+ * Adds Manrope to the document once: an @font-face in a shadow root counts for nothing, and the
+ * route wants the token. Without it the page keeps the fonts that follow in its list.
+ */
+function loadFonts(call: LauncherHost['call']): Promise<void> {
+  return (fonts ??= Promise.all(
+    FONTS.map(async ([file, unicodeRange]) => {
+      const r = await call('/' + file);
+      if (!r.ok) throw new Error(`${file}: ${r.status}`);
+      const face = new FontFace('Manrope', await r.arrayBuffer(), { weight: '200 800', unicodeRange, display: 'swap' });
+      document.fonts.add(await face.load());
+    }),
+  ).then(
+    () => undefined,
+    (e) => {
+      console.warn('Launcher: Manrope fehlt', e);
+      fonts = undefined;
+    },
+  ));
+}
+
 /** What the launcher needs from the portal */
 export interface LauncherHost {
   /**
@@ -150,6 +179,7 @@ export class Launcher {
     body.className = 'launcher-body';
     body.innerHTML = BODY;
     root.append(body);
+    void loadFonts((path, init) => this.host.call(path, init));
     this.notifications = new NotificationView(root, body, (path, init) => this.host.call(path, init));
     this.messages = new MessageView(root, body.querySelector<HTMLElement>('.center')!, (path, init) => this.host.call(path, init), this.notifications);
     this.inbox = new Inbox(root, body, (path, init) => this.host.call(path, init), this.notifications);

@@ -6,10 +6,11 @@
 //   notify(title, message?, urgency?, duration?, user?) → id      POST <base>/notify?title=…
 //   dismiss(id) → boolean                                          POST <base>/dismiss?id=…
 //
-//   raise(key, title, message?, urgency?, user?, acknowledgeable?) → active | acknowledged
+//   raise(key, title, message?, urgency?, user?, acknowledgeable?, actions?) → active | acknowledged
 //                                                                  POST <base>/raise?key=…&title=…
 //   clear(key) → boolean                                           POST <base>/clear?key=…
 //   acknowledged() → key, a broadcast                              GET  <base>/acknowledged (SSE)
+//   answer(key) → the button it was acknowledged with              POST <base>/answer?key=…
 //
 // Callers reach them through the portal's gateway (route `notifications`, port LAUNCHER_NOTIFY_PORT,
 // permission launcher.notifications:send): the gateway checks the token and the permission, the
@@ -74,13 +75,14 @@ export const NOTIFICATIONS = {
  */
 export const MESSAGES = {
   name: 'LauncherMessages',
-  version: '1.0.0',
-  description: 'Messages on the start page of the portal (launcher) that stay for as long as a condition holds: until the sender clears them or a user acknowledges them.',
+  version: '1.1.0',
+  description: 'Alarms on the start page of the portal (launcher) that stay for as long as a condition holds: until the sender clears them or a user acknowledges them with one of the buttons the sender named.',
   suffix: 'messages',
   operations: [
-    { name: 'raise', method: 'POST', parameters: 6 },
+    { name: 'raise', method: 'POST', parameters: 7 },
     { name: 'clear', method: 'POST', parameters: 1 },
     { name: 'acknowledged', method: 'GET', parameters: 0 },
+    { name: 'answer', method: 'POST', parameters: 1 },
   ],
   body: `
     <security authenticated="true"/>
@@ -91,6 +93,7 @@ export const MESSAGES = {
       <parameters name="urgency" index="3" type="string" optional="true" defaultValue="normal" description="low, normal, high or critical."/>
       <parameters name="user" index="4" type="string" optional="true" description="Only for this user: the subject or the user name of their token. Without: everybody."/>
       <parameters name="acknowledgeable" index="5" type="boolean" optional="true" defaultValue="true" description="Whether a user can acknowledge it; false: only the caller takes it away."/>
+      <parameters name="actions" index="6" type="string" optional="true" description="The buttons, separated by |, e.g. Fenster geschlossen|Ignorieren; at most 4 of 30 characters. Every one acknowledges; answer tells which. Without: one button Bestätigen."/>
       <returnValue name="result" type="string"/>
     </operations>
     <operations name="clear" description="The condition is over: takes the message away everywhere. Returns whether there was one.">
@@ -99,6 +102,10 @@ export const MESSAGES = {
     </operations>
     <operations name="acknowledged" description="The key of each message of the caller as a user acknowledges it, from the connect on. What was acknowledged before, raise answers.">
       <returnValue name="key" type="string" upperBound="-1" delivery="BROADCAST"/>
+    </operations>
+    <operations name="answer" description="Which button a user acknowledged the caller's message with: the latest message of this key, also when it was cleared since. Empty while none was acknowledged.">
+      <parameters name="key" type="string"/>
+      <returnValue name="result" type="string"/>
     </operations>`,
 };
 
@@ -254,10 +261,11 @@ export async function serveOperation(request, response, notifications, messages)
     }
     const owner = ownerOf(request.headers.authorization);
     if (url.pathname === '/raise') {
-      const input = Object.fromEntries(['key', 'title', 'message', 'urgency', 'user', 'acknowledgeable'].map((name) => [name, value(name)]));
+      const input = Object.fromEntries(['key', 'title', 'message', 'urgency', 'user', 'acknowledgeable', 'actions'].map((name) => [name, value(name)]));
       return send(200, messages.raise(input, { owner, sender: senderOf(request.headers.authorization) }));
     }
     if (url.pathname === '/clear') return send(200, String(messages.clear(value('key'), { owner })));
+    if (url.pathname === '/answer') return send(200, messages.answer(value('key'), { owner }));
   } catch (e) {
     if (e.status === 400) return send(400, e.message);
     throw e;
