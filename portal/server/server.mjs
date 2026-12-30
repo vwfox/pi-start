@@ -8,10 +8,14 @@
 //   PUT  /config/apps.json                (config/apps.json in the volume), for the route's page
 //   GET  /api/notifications               the notifications open for the signed-in user (JSON)
 //   GET  /api/notifications/stream        the same as Server-Sent Events, and every new one
-//   GET  /api/notifications/history       all of the user's notifications of the last 30 days, newest first
+//   GET  /api/notifications/history       all of the user's notifications and persistent messages of
+//                                         the last 30 days, newest first
+//   GET  /api/messages                    the persistent messages that hold, for the signed-in user (JSON)
+//   POST /api/messages/acknowledge?id=    acknowledges one, for everybody
 //
-// On a port of its own (LAUNCHER_NOTIFY_PORT, route `notifications`), the DDSR service that
-// takes them in: notify and dismiss (ddsr.mjs, notifications.mjs).
+// On a port of its own (LAUNCHER_NOTIFY_PORT, route `notifications`), the DDSR services that
+// take them in: notify and dismiss (notifications.mjs), raise, clear and acknowledged
+// (messages.mjs); both in ddsr.mjs.
 //
 // Who is signed in comes from the portal's token (Authorization: Bearer …): the gateway checked it
 // and the permission launcher.app:use before the call got here, so the server only reads `sub`.
@@ -21,7 +25,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { Notifications, stream } from './notifications.mjs';
-import { announcementFromEnv, serveOperation } from './ddsr.mjs';
+import { Messages } from './messages.mjs';
+import { announcementFromEnv, MESSAGES, NOTIFICATIONS, serveOperation } from './ddsr.mjs';
 
 const PORT = Number(process.env.LAUNCHER_PORT ?? 8098);
 const NOTIFY_PORT = Number(process.env.LAUNCHER_NOTIFY_PORT ?? 8099);
@@ -129,7 +134,7 @@ async function serveStatic(response, path, method) {
   }
 }
 
-async function handle(request, response, notifications) {
+async function handle(request, response, notifications, messages) {
   const url = new URL(request.url ?? '/', 'http://launcher');
   const path = url.pathname;
   const method = request.method ?? 'GET';
@@ -140,10 +145,24 @@ async function handle(request, response, notifications) {
     if (method !== 'GET') return send(response, 405, 'nur GET', undefined, { allow: 'GET' });
     const who = whoOf(request.headers.authorization);
     if (!who) return send(response, 401, 'Ohne Anmeldung keine Benachrichtigungen');
-    if (path === '/api/notifications/stream') return stream(request, response, notifications, who);
+    if (path === '/api/notifications/stream') return stream(request, response, notifications, who, messages);
     if (path === '/api/notifications/history')
-      return send(response, 200, JSON.stringify(notifications.history(who)), TYPES['.json'], { 'cache-control': 'no-store' });
+      return send(response, 200, JSON.stringify([...notifications.history(who), ...messages.history(who)].sort((a, b) => b.created - a.created)), TYPES['.json'], {
+        'cache-control': 'no-store',
+      });
     return send(response, 200, JSON.stringify(notifications.list(who)), TYPES['.json'], { 'cache-control': 'no-store' });
+  }
+
+  if (path === '/api/messages' || path === '/api/messages/acknowledge') {
+    const wanted = path === '/api/messages' ? 'GET' : 'POST';
+    if (method !== wanted) return send(response, 405, `nur ${wanted}`, undefined, { allow: wanted });
+    const who = whoOf(request.headers.authorization);
+    if (!who) return send(response, 401, 'Ohne Anmeldung keine Meldungen');
+    if (wanted === 'GET') return send(response, 200, JSON.stringify(messages.list(who)), TYPES['.json'], { 'cache-control': 'no-store' });
+    const result = messages.acknowledge(url.searchParams.get('id'), who);
+    if (result === 'unknown') return send(response, 404, 'Die Meldung gibt es nicht mehr');
+    if (result === 'refused') return send(response, 409, 'Diese Meldung nimmt nur ihr Absender zurück');
+    return send(response, 204);
   }
 
   if (path === '/api/prefs') {
@@ -211,12 +230,14 @@ function guarded(handler, what) {
 
 /**
  * Starts the server of the page and the one of the notification service; resolves with the first
- * once both listen. The second hangs on it as `notify`, the notifications as `notifications`.
+ * once both listen. The second hangs on it as `notify`, the notifications as `notifications`, the
+ * persistent messages as `messages`.
  */
 export async function start(port = PORT, notifyPort = port === 0 ? 0 : NOTIFY_PORT) {
   const notifications = new Notifications({ file: join(DATA, 'notifications.json') });
-  const server = createServer(guarded((q, r) => handle(q, r, notifications), 'Launcher'));
-  const notify = createServer(guarded((q, r) => serveOperation(q, r, notifications), 'Benachrichtigungsdienst'));
+  const messages = new Messages({ file: join(DATA, 'messages.json') });
+  const server = createServer(guarded((q, r) => handle(q, r, notifications, messages), 'Launcher'));
+  const notify = createServer(guarded((q, r) => serveOperation(q, r, notifications, messages), 'Benachrichtigungsdienst'));
   await Promise.all([
     new Promise((ok) => server.listen(port, '0.0.0.0', ok)),
     new Promise((ok) => notify.listen(notifyPort, '0.0.0.0', ok)),
@@ -224,21 +245,22 @@ export async function start(port = PORT, notifyPort = port === 0 ? 0 : NOTIFY_PO
   server.on('close', () => {
     notify.close();
     notifications.close();
+    messages.close();
   });
-  return Object.assign(server, { notify, notifications });
+  return Object.assign(server, { notify, notifications, messages });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const server = await start();
   console.log(`launcher on :${PORT}, notifications on :${NOTIFY_PORT}, pictures from ${HTML}, choices in ${DATA}`);
-  const announcement = announcementFromEnv();
-  if (announcement) announcement.start();
-  else console.log('DDSR: no LAUNCHER_DDSR_URL and LAUNCHER_PUBLIC_URL, the notification service is not announced');
+  const announcements = [NOTIFICATIONS, MESSAGES].map((contract) => announcementFromEnv(undefined, undefined, contract)).filter(Boolean);
+  announcements.forEach((a) => a.start());
+  if (!announcements.length) console.log('DDSR: no LAUNCHER_DDSR_URL and LAUNCHER_PUBLIC_URL, the services are not announced');
   // podman stops the pod with SIGTERM; as pid 1 node would ignore it without a handler.
   // First withdraw at the broker, then close: a caller never finds a service that is gone.
   for (const signal of ['SIGTERM', 'SIGINT'])
     process.on(signal, async () => {
-      await announcement?.stop();
+      await Promise.all(announcements.map((a) => a.stop()));
       server.closeAllConnections?.();
       server.notify.closeAllConnections?.();
       server.close(() => process.exit(0));

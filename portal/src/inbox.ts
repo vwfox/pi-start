@@ -7,6 +7,7 @@
  * - "Leeren" clears the list in this browser only: the server keeps the history for everybody.
  * - New ones and dismissals arrive live, through the stream of NotificationView.
  */
+import type { Message } from './messages';
 import { ICON, LABEL, type Call, type Notification, type NotificationView } from './notifications';
 
 export const HISTORY = '/api/notifications/history';
@@ -16,8 +17,12 @@ const CLEARED = 'portal.launcher.cleared';
 const BELL = '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>';
 const BACK = '<path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>';
 
-/** The state of a notification in the list */
-export function stateOf(n: Notification, now = Date.now()): 'open' | 'dismissed' | 'over' {
+/** A line of the list: a notification, or a persistent message */
+export type Entry = Notification | Message;
+
+/** The state of a notification or message in the list */
+export function stateOf(n: Entry, now = Date.now()): 'open' | 'dismissed' | 'over' | 'acknowledged' {
+  if ('persistent' in n) return n.cleared ? 'over' : n.acknowledged ? 'acknowledged' : 'open';
   if (n.dismissed) return 'dismissed';
   return n.expires > now ? 'open' : 'over';
 }
@@ -35,8 +40,8 @@ export function dayOf(time: number, now = Date.now()): string {
 }
 
 /** Newest first, grouped by day */
-export function byDay(list: Notification[], now = Date.now()): Array<{ day: string; items: Notification[] }> {
-  const groups: Array<{ day: string; items: Notification[] }> = [];
+export function byDay<T extends Entry>(list: T[], now = Date.now()): Array<{ day: string; items: T[] }> {
+  const groups: Array<{ day: string; items: T[] }> = [];
   for (const n of [...list].sort((a, b) => b.created - a.created)) {
     const day = dayOf(n.created, now);
     if (groups.at(-1)?.day !== day) groups.push({ day, items: [] });
@@ -73,7 +78,7 @@ const CSS = `
 .inbox .item .meta{grid-column:2/4;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;opacity:.7}
 .inbox .chip{padding:1px 8px;border-radius:999px;background:rgba(255,255,255,.12)}
 .inbox .chip.open{background:rgba(74,222,128,.22);color:#bbf7d0}
-.inbox .item.over,.inbox .item.dismissed{opacity:.72}
+.inbox .item.over,.inbox .item.dismissed,.inbox .item.acknowledged{opacity:.72}
 .inbox .item.low{--u:linear-gradient(145deg,#94a3b8,#64748b)}
 .inbox .item.normal{--u:linear-gradient(145deg,#60a5fa,#2563eb)}
 .inbox .item.high{--u:linear-gradient(145deg,#fbbf24,#d97706)}
@@ -91,7 +96,7 @@ const CSS = `
 export class Inbox {
   private readonly pane: HTMLElement;
   private readonly bell: HTMLButtonElement;
-  private list: Notification[] = [];
+  private list: Entry[] = [];
   private loaded = false;
   private open = false;
   private readonly offs: Array<() => void> = [];
@@ -176,7 +181,7 @@ export class Inbox {
       if (!r.ok) return;
       const list = (await r.json()) as unknown;
       if (Array.isArray(list)) {
-        this.list = list as Notification[];
+        this.list = list as Entry[];
         this.loaded = true;
       }
     } catch {
@@ -193,15 +198,15 @@ export class Inbox {
     } else if (event === 'dismiss') {
       const { id, dismissed } = data as { id: string; dismissed?: number };
       const n = this.list.find((x) => x.id === id);
-      if (n) n.dismissed = dismissed ?? Date.now();
-    } else if (event === 'snapshot' && this.loaded) {
-      // a new connection: what came in between
+      if (n && !('persistent' in n)) n.dismissed = dismissed ?? Date.now();
+    } else if ((event === 'snapshot' || event === 'messages') && this.loaded) {
+      // a new connection: what came in between; a persistent message: raised, changed or over
       return void this.load();
     }
     this.render();
   }
 
-  private visible(): Notification[] {
+  private visible(): Entry[] {
     const cleared = Number(localStorage.getItem(CLEARED) ?? 0) || 0;
     return this.list.filter((n) => n.created > cleared);
   }
@@ -249,7 +254,11 @@ export class Inbox {
         };
         chip(LABEL[n.urgency] ?? n.urgency);
         if (state === 'open') chip('aktiv', 'open');
-        if (state === 'dismissed') chip(`zurückgenommen ${time.format(n.dismissed!)}`);
+        if ('persistent' in n) {
+          const at = (t: number) => (dayOf(t, now) === group.day ? time.format(t) : `${dayOf(t, now)}, ${time.format(t)}`);
+          if (n.acknowledged) chip(`bestätigt ${at(n.acknowledged)}${n.acknowledgedBy ? ` von ${n.acknowledgedBy}` : ''}`);
+          if (n.cleared) chip(`beendet ${at(n.cleared)}`);
+        } else if (state === 'dismissed') chip(`zurückgenommen ${time.format(n.dismissed!)}`);
         if (n.sender) meta.append(Object.assign(document.createElement('span'), { textContent: `von ${n.sender}` }));
         box.append(el);
       }

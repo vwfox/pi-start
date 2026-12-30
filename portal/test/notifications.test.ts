@@ -187,6 +187,7 @@ describe('the server', () => {
     const snapshot = await next();
     expect(snapshot.event).toBe('snapshot');
     expect(JSON.parse(snapshot.data).map((n: Notification) => n.id)).toContain(id0);
+    expect(await next()).toEqual({ event: 'messages', data: '[]' }); // the persistent ones, messages.test.ts
 
     await notify({ title: 'für bert', user: 'bert' });
     const mine = await (await notify({ title: 'für anna', user: 'anna', urgency: 'critical' })).text();
