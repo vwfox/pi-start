@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo, Server } from 'node:net';
@@ -15,6 +15,11 @@ describe('the server', () => {
     data = await mkdtemp(join(tmpdir(), 'launcher-'));
     process.env.LAUNCHER_DATA = data;
     process.env.LAUNCHER_HTML = join(__dirname, '../../html');
+    // the page of its own, as the build of src/page.ts leaves it
+    await mkdir(join(data, 'page'));
+    await writeFile(join(data, 'page/index.html'), '<!DOCTYPE html><p>eigene Seite</p>');
+    await writeFile(join(data, 'page/launcher.js'), 'export {};');
+    process.env.LAUNCHER_PAGE = join(data, 'page');
     const { start } = await import('../server/server.mjs');
     server = await start(0);
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -48,5 +53,15 @@ describe('the server', () => {
     expect((await fetch(`${base}/`)).headers.get('content-type')).toContain('text/html');
     expect((await fetch(`${base}/..%2F..%2Fetc%2Fpasswd`)).status).toBe(404);
     expect((await fetch(`${base}/%2e%2e/portal/package.json`)).status).toBe(404);
+  });
+
+  it('shows the launcher on a page of its own at the root, the rest from html/', async () => {
+    for (const path of ['/', '/index.html']) expect(await (await fetch(`${base}${path}`)).text()).toContain('eigene Seite');
+    const script = await fetch(`${base}/launcher.js`);
+    expect(script.headers.get('content-type')).toContain('text/javascript');
+    expect(await script.text()).toBe('export {};');
+    expect((await fetch(`${base}/portal-apps.js`)).status).toBe(200);
+    expect((await fetch(`${base}/fonts/manrope-latin.woff2`)).headers.get('content-type')).toBe('font/woff2');
+    expect((await fetch(`${base}/page/index.html`)).status).toBe(404);
   });
 });

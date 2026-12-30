@@ -7,9 +7,9 @@
 //   portal (/go/<id>) or in a new tab (the route's page, or /go/<id> for one shown by a module);
 // - modules: pages of applications without a route – opened in the portal (/module/<module>).
 //
-// The page of its own sends the cookie the portal set for its routes to the session endpoint. The
-// module has a token and asks the portal's DDSR service PortalApps (/api/apps/portalapps), which
-// answers the same; the session endpoint is its fallback. Both answers carry a version that changes
+// Both have a token and ask the portal's DDSR service PortalApps (/api/apps/portalapps), which
+// answers the same as the session endpoint; that endpoint (POST with the token) is the fallback
+// where the portal has no PortalApps. Both answers carry a version that changes
 // whenever the applications may have changed: the page asks again now and then and redraws only on
 // a difference.
 // Plain JavaScript without imports, so the page can load it as it is.
@@ -103,19 +103,25 @@ export async function portalState(token) {
     } catch { /* the session endpoint then */ }
   }
   try {
-    const r = await fetch(SESSION, { headers, credentials: 'same-origin', cache: 'no-store' });
+    // the session endpoint takes a token by POST only (and gives the route's cookie anew with it)
+    const r = await fetch(SESSION, { method: 'POST', headers, credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok) return { apps: [], version: '' };
     const answer = await r.json();
-    return { apps: toPortalApps(answer), version: answer.version || '', user: answer.user || undefined };
+    return { apps: toPortalApps(answer), version: answer.version || versionOf(answer), user: answer.user || undefined };
   } catch {
     return { apps: [], version: '' };
   }
 }
 
+/** Without a version of its own: the entries themselves, so that a change is seen */
+export function versionOf(answer) {
+  return JSON.stringify([answer?.shortcuts ?? [], answer?.modules ?? []]);
+}
+
 /** Who is signed in at the portal ({ user, name, email }), or null */
 export async function portalUser() {
   try {
-    const r = await fetch(SESSION, { credentials: 'same-origin', cache: 'no-store' });
+    const r = await fetch(SESSION, { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok) return null;
     const answer = await r.json();
     return answer && answer.user && answer.user.user ? answer.user : null;

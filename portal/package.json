@@ -1,13 +1,14 @@
 {
   "name": "pi-start-portal",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "The start page of pi-start as an application of the portal: the UI module view.launcher and the server of its container",
   "type": "module",
   "scripts": {
-    "build": "vite build && cd ../dist-portal/view.launcher && rm -f ../view.launcher.zip && zip -qX ../view.launcher.zip manifest.json index.js",
+    "build": "vite build && vite build -c vite.page.config.ts && cd ../dist-portal/view.launcher && rm -f ../view.launcher.zip && zip -qX ../view.launcher.zip manifest.json index.js",
     "test": "vitest run",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit",
+    "build:page": "vite build -c vite.page.config.ts"
   },
   "devDependencies": {
     "typescript": "~5.8.0",

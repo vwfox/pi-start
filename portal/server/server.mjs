@@ -4,7 +4,9 @@
 //   GET  /backgrounds.json, /bg/…, /3d/…   the pictures of the start page (from html/ of pi-start)
 //   GET  /api/prefs                       what the signed-in user chose: the apps in the bar, links
 //   PUT  /api/prefs                       of their own, colours; 404 until they chose anything
-//   GET  /, …                             the start page as on the Pi, with its own list of apps
+//   GET  /, /index.html, /launcher.js     the launcher on a page of its own (LAUNCHER_PAGE: the build of
+//                                         src/page.ts), the same as the module; without it html/index.html
+//   GET  …                                the rest of html/: pictures, fonts, apps.json
 //   PUT  /config/apps.json                (config/apps.json in the volume), for the route's page
 //   GET  /api/notifications               the notifications open for the signed-in user (JSON)
 //   GET  /api/notifications/stream        the same as Server-Sent Events, and every new one
@@ -31,6 +33,9 @@ import { announcementFromEnv, MESSAGES, NOTIFICATIONS, serveOperation } from './
 const PORT = Number(process.env.LAUNCHER_PORT ?? 8098);
 const NOTIFY_PORT = Number(process.env.LAUNCHER_NOTIFY_PORT ?? 8099);
 const HTML = resolve(process.env.LAUNCHER_HTML ?? 'html');
+/** The launcher's page of its own (dist-portal/page): index.html and launcher.js; none: html/index.html */
+const PAGE = process.env.LAUNCHER_PAGE ? resolve(process.env.LAUNCHER_PAGE) : undefined;
+const PAGE_FILES = new Set(['index.html', 'launcher.js']);
 const DATA = resolve(process.env.LAUNCHER_DATA ?? '/data');
 const MAX_BODY = 256 * 1024;
 
@@ -118,11 +123,13 @@ function send(response, status, body, type = 'text/plain; charset=utf-8', header
   response.end(body);
 }
 
-/** A file below html/, never above it. */
+/** A file below html/ (index.html and launcher.js from the page of its own, if there is one), never above it. */
 async function serveStatic(response, path, method) {
   const relative = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, '');
-  let file = resolve(HTML, relative || 'index.html');
-  if (file !== HTML && !file.startsWith(HTML + sep)) return send(response, 404, 'nicht gefunden');
+  const ownPage = PAGE && PAGE_FILES.has(relative || 'index.html');
+  const dir = ownPage ? PAGE : HTML;
+  let file = resolve(dir, relative || 'index.html');
+  if (file !== dir && !file.startsWith(dir + sep)) return send(response, 404, 'nicht gefunden');
   try {
     if ((await stat(file)).isDirectory()) file = join(file, 'index.html');
     const content = await readFile(file);

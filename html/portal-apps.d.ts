@@ -22,3 +22,4 @@ export declare function fromMenu(xml: string): { shortcuts: unknown[]; modules: 
 export interface PortalUser { user: string; name: string; email?: string | null }
 export declare function portalState(token?: string | null): Promise<{ apps: PortalApp[]; version: string; user?: PortalUser }>;
 export declare function portalUser(): Promise<PortalUser | null>;
+export declare function versionOf(answer: unknown): string;
