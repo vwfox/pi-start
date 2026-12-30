@@ -26,6 +26,7 @@ import { RECHECK_MS } from '../../html/portal-apps.js';
 import { Fake3D } from './fake3d';
 import { NotificationView } from './notifications';
 import { Inbox } from './inbox';
+import { MessageView } from './messages';
 
 /** What the launcher needs from the portal */
 export interface LauncherHost {
@@ -135,6 +136,7 @@ export class Launcher {
   private frameId = 0;
   private note?: HTMLElement;
   private notifications?: NotificationView;
+  private messages?: MessageView;
   private inbox?: Inbox;
   private readonly still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   private readonly offs: Array<() => void> = [];
@@ -149,6 +151,7 @@ export class Launcher {
     body.innerHTML = BODY;
     root.append(body);
     this.notifications = new NotificationView(root, body, (path, init) => this.host.call(path, init));
+    this.messages = new MessageView(root, body.querySelector<HTMLElement>('.center')!, (path, init) => this.host.call(path, init), this.notifications);
     this.inbox = new Inbox(root, body, (path, init) => this.host.call(path, init), this.notifications);
     this.wire();
     this.tick();
@@ -197,6 +200,7 @@ export class Launcher {
     this.offs.forEach((off) => off());
     this.note?.remove();
     this.inbox?.destroy();
+    this.messages?.destroy();
     this.notifications?.destroy();
   }
 

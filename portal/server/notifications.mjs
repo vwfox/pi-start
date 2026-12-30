@@ -27,11 +27,18 @@ export class Refused extends Error {
 }
 
 /** Plain text, one paragraph at most, no control characters; cut to the limit */
-function text(value, limit) {
+export function text(value, limit) {
   return String(value ?? '')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
     .trim()
     .slice(0, limit);
+}
+
+/** The urgency a sender named, `normal` without one */
+export function urgencyOf(value) {
+  const urgency = value === undefined || value === null || value === '' ? 'normal' : String(value).toLowerCase();
+  if (!URGENCIES.includes(urgency)) throw new Refused(`urgency must be one of ${URGENCIES.join(', ')}`);
+  return urgency;
 }
 
 /**
@@ -43,8 +50,7 @@ export function makeNotification(input, { sender, now = Date.now(), id = randomU
   const title = text(input.title, LIMITS.title);
   if (!title) throw new Refused('title is required');
   const message = text(input.message, LIMITS.message);
-  const urgency = input.urgency === undefined || input.urgency === null || input.urgency === '' ? 'normal' : String(input.urgency).toLowerCase();
-  if (!URGENCIES.includes(urgency)) throw new Refused(`urgency must be one of ${URGENCIES.join(', ')}`);
+  const urgency = urgencyOf(input.urgency);
   let seconds = DEFAULT_SECONDS[urgency];
   if (input.duration !== undefined && input.duration !== null && input.duration !== '') {
     seconds = Number(input.duration);
@@ -204,9 +210,10 @@ export class Notifications {
 
 /**
  * Streams the notifications of one user as Server-Sent Events: first `snapshot` (the open ones),
- * then `notification` and `dismiss`, and a comment every 25 s so no proxy closes the line.
+ * then `notification` and `dismiss`, with `messages` the persistent messages (messages.mjs), all of
+ * them at the start and with every change, and a comment every 25 s so no proxy closes the line.
  */
-export function stream(request, response, notifications, who) {
+export function stream(request, response, notifications, who, messages) {
   response.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-store',
@@ -216,11 +223,13 @@ export function stream(request, response, notifications, who) {
   const send = (event, data) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   response.write('retry: 5000\n\n');
   send('snapshot', notifications.list(who));
-  const stop = notifications.listen(who, send);
+  if (messages) send('messages', messages.list(who));
+  const stops = [notifications.listen(who, send)];
+  if (messages) stops.push(messages.listen(who, send));
   const beat = setInterval(() => response.write(': beat\n\n'), 25_000);
   const end = () => {
     clearInterval(beat);
-    stop();
+    stops.forEach((stop) => stop());
   };
   request.on('close', end);
   response.on('error', end);

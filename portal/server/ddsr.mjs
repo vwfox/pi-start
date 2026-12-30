@@ -1,18 +1,25 @@
-// The launcher's notification service in the portal's service registry (DDSR, emf.services):
-// the contract `LauncherNotifications`, served over REST, announced at the broker with the
-// application's own client (the app store gives it: ddsr_client_secret, role service-provider).
+// The launcher's services in the portal's service registry (DDSR, emf.services): the contracts
+// `LauncherNotifications` (what happened) and `LauncherMessages` (what holds), served over REST,
+// announced at the broker with the application's own client (the app store gives it:
+// ddsr_client_secret, role service-provider).
 //
 //   notify(title, message?, urgency?, duration?, user?) → id      POST <base>/notify?title=…
 //   dismiss(id) → boolean                                          POST <base>/dismiss?id=…
 //
-// Callers reach it through the portal's gateway (route `notifications`, port LAUNCHER_NOTIFY_PORT,
+//   raise(key, title, message?, urgency?, user?, acknowledgeable?) → active | acknowledged
+//                                                                  POST <base>/raise?key=…&title=…
+//   clear(key) → boolean                                           POST <base>/clear?key=…
+//   acknowledged() → key, a broadcast                              GET  <base>/acknowledged (SSE)
+//
+// Callers reach them through the portal's gateway (route `notifications`, port LAUNCHER_NOTIFY_PORT,
 // permission launcher.notifications:send): the gateway checks the token and the permission, the
 // flavor tells a DDSR client to bring a token for the audience `launcher`. A port of its own, so
 // that the route of the page (`app`, port 8098) leads to nothing of this.
 //
-// Without Node packages: the broker speaks XMI over HTTP, and for one contract of plain values a
+// Without Node packages: the broker speaks XMI over HTTP, and for contracts of plain values a
 // fixed document is enough (emf.services docs/WIRE_FORMAT.md). Without LAUNCHER_DDSR_URL nothing
 // is announced and the service still answers on its port (on the Pi, in tests).
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export const INTERFACE = 'LauncherNotifications';
@@ -20,6 +27,12 @@ export const VERSION = '1.0.0';
 const NS = 'xmlns:xmi="http://www.omg.org/XMI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:services="http://eclipse.org/fennec/services/1.0"';
 
 const xml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+
+/**
+ * A contract and how its operations are called; every argument goes into the query.
+ * @typedef {{name: string, version: string, description: string, body: string, suffix?: string,
+ *   operations: Array<{name: string, method: string, parameters: number}>}} Contract
+ */
 
 /**
  * The contract, the same on every start (its fingerprint sd1 is a hash of it: another text would
@@ -42,38 +55,89 @@ const CONTRACT_BODY = `
 
 const DESCRIPTION = 'Notifications on the start page of the portal (launcher): title, text, urgency and how long they stay.';
 
+/** @type {Contract} */
+export const NOTIFICATIONS = {
+  name: INTERFACE,
+  version: VERSION,
+  description: DESCRIPTION,
+  body: CONTRACT_BODY,
+  operations: [
+    { name: 'notify', method: 'POST', parameters: 5 },
+    { name: 'dismiss', method: 'POST', parameters: 1 },
+  ],
+};
+
+/**
+ * The persistent messages (messages.mjs): a contract of its own, so the one above keeps its
+ * fingerprint and its callers. An acknowledgement is told as the key alone, a plain value again.
+ * @type {Contract}
+ */
+export const MESSAGES = {
+  name: 'LauncherMessages',
+  version: '1.0.0',
+  description: 'Messages on the start page of the portal (launcher) that stay for as long as a condition holds: until the sender clears them or a user acknowledges them.',
+  suffix: 'messages',
+  operations: [
+    { name: 'raise', method: 'POST', parameters: 6 },
+    { name: 'clear', method: 'POST', parameters: 1 },
+    { name: 'acknowledged', method: 'GET', parameters: 0 },
+  ],
+  body: `
+    <security authenticated="true"/>
+    <operations name="raise" description="The condition holds: shows the message, or changes the one with this key in place. One that a user acknowledged stays away until it was cleared. Returns active, or acknowledged.">
+      <parameters name="key" type="string" description="Names the condition among those of the caller, e.g. window/kitchen; at most 200 characters."/>
+      <parameters name="title" index="1" type="string" description="One line, at most 120 characters; plain text."/>
+      <parameters name="message" index="2" type="string" optional="true" description="Further text, at most 1000 characters; plain text."/>
+      <parameters name="urgency" index="3" type="string" optional="true" defaultValue="normal" description="low, normal, high or critical."/>
+      <parameters name="user" index="4" type="string" optional="true" description="Only for this user: the subject or the user name of their token. Without: everybody."/>
+      <parameters name="acknowledgeable" index="5" type="boolean" optional="true" defaultValue="true" description="Whether a user can acknowledge it; false: only the caller takes it away."/>
+      <returnValue name="result" type="string"/>
+    </operations>
+    <operations name="clear" description="The condition is over: takes the message away everywhere. Returns whether there was one.">
+      <parameters name="key" type="string"/>
+      <returnValue name="result" type="boolean"/>
+    </operations>
+    <operations name="acknowledged" description="The key of each message of the caller as a user acknowledges it, from the connect on. What was acknowledged before, raise answers.">
+      <returnValue name="key" type="string" upperBound="-1" delivery="BROADCAST"/>
+    </operations>`,
+};
+
 /** The contract alone, as the catalog takes it */
-export function contractXmi() {
+export function contractXmi(contract = NOTIFICATIONS) {
   return `<?xml version="1.0" encoding="UTF-8"?>
-<services:ServiceInterface xmi:version="2.0" ${NS} name="${INTERFACE}" version="${VERSION}" description="${DESCRIPTION}">${CONTRACT_BODY}
+<services:ServiceInterface xmi:version="2.0" ${NS} name="${contract.name}" version="${contract.version}" description="${contract.description}">${contract.body}
 </services:ServiceInterface>
 `;
 }
 
 /**
  * The implementation with the contract beside it, as publish and withdraw take it.
- * @param {{provider: string, host: string, basePath: string, issuer: string, audience?: string, version?: string}} o
+ * @param {{provider: string, host: string, basePath: string, issuer: string, audience?: string, version?: string, contract?: Contract}} o
  */
-export function providerXmi({ provider, host, basePath, issuer, audience = 'launcher', version = '0' }) {
+export function providerXmi({ provider, host, basePath, issuer, audience = 'launcher', version = '0', contract = NOTIFICATIONS }) {
   const bindings = (op, n) =>
     Array.from({ length: n }, (_, i) => `\n          <parameterBindings parameter="/1/@operations.${op}/@parameters.${i}" binding="QUERY"/>`).join('');
+  const operations = contract.operations
+    .map(
+      ({ name, method, parameters }, i) => `
+        <operationFlavors xsi:type="services:RestOperationFlavor" name="${name}" method="${method}" path="/${name}" operation="/1/@operations.${i}">${bindings(i, parameters)}
+        </operationFlavors>`,
+    )
+    .join('');
+  const own = contract.suffix ? `-${contract.suffix}` : '';
   const scheme = `\n        <securitySchemes xsi:type="services:BearerTokenScheme" name="portal" issuer="${xml(issuer)}">
           <audiences>${xml(audience)}</audiences>
         </securitySchemes>`;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <xmi:XMI xmi:version="2.0" ${NS}>
   <services:ServiceProvider name="${xml(provider)}">
-    <implementations name="${xml(provider)}-rest" implementationId="node:${xml(provider)}:${xml(version)}" serviceInterfaces="/1">
-      <flavors xsi:type="services:RestFlavor" name="rest" host="${xml(host)}" basePath="${xml(basePath)}">${scheme}
-        <operationFlavors xsi:type="services:RestOperationFlavor" name="notify" method="POST" path="/notify" operation="/1/@operations.0">${bindings(0, 5)}
-        </operationFlavors>
-        <operationFlavors xsi:type="services:RestOperationFlavor" name="dismiss" method="POST" path="/dismiss" operation="/1/@operations.1">${bindings(1, 1)}
-        </operationFlavors>
+    <implementations name="${xml(provider)}${own}-rest" implementationId="node:${xml(provider)}${own}:${xml(version)}" serviceInterfaces="/1">
+      <flavors xsi:type="services:RestFlavor" name="rest" host="${xml(host)}" basePath="${xml(basePath)}">${scheme}${operations}
       </flavors>
       <properties xsi:type="services:StringProperty" name="ddsr.provider.lang" value="javascript"/>
     </implementations>
   </services:ServiceProvider>
-  <services:ServiceInterface name="${INTERFACE}" version="${VERSION}" description="${DESCRIPTION}">${CONTRACT_BODY}
+  <services:ServiceInterface name="${contract.name}" version="${contract.version}" description="${contract.description}">${contract.body}
   </services:ServiceInterface>
 </xmi:XMI>
 `;
@@ -100,31 +164,79 @@ export function diagnosticError(body) {
   return `${severity}${code ? ` ${code}` : ''}${message ? `: ${message}` : ''}`;
 }
 
-/** Who sent it, for the page: the name of the caller's token, without checking it (the gateway did) */
-export function senderOf(authorization) {
+/** The claims of the caller's token, without checking it (the gateway did) */
+function claimsOf(authorization) {
   const match = /^Bearer\s+[\w-]+\.([\w-]+)\.[\w-]*$/i.exec(authorization ?? '');
   if (!match) return undefined;
   try {
-    const p = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf-8'));
-    const name = p.name || p.preferred_username || p.azp || p.client_id;
-    return typeof name === 'string' && name ? name.replace(/^service-account-/, '') : undefined;
+    return JSON.parse(Buffer.from(match[1], 'base64url').toString('utf-8')) ?? undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Who sent it, for the page */
+export function senderOf(authorization) {
+  const p = claimsOf(authorization);
+  const name = p?.name || p?.preferred_username || p?.azp || p?.client_id;
+  return typeof name === 'string' && name ? name.replace(/^service-account-/, '') : undefined;
+}
+
+/** Whose keys a caller's are: the subject of the token; all callers without one share theirs */
+export function ownerOf(authorization) {
+  const sub = claimsOf(authorization)?.sub;
+  return typeof sub === 'string' ? sub : '';
+}
+
+/** One value of a broadcast, as emf.services sends it over REST (docs/WIRE_FORMAT.md, a stream over REST) */
+export function valueEvent(value) {
+  const data = `<?xml version="1.0" encoding="UTF-8"?>
+<services:ServiceInvocationResult xmi:version="2.0" ${NS}>
+  <value xsi:type="services:StringProperty" name="result" value="${xml(value)}"/>
+</services:ServiceInvocationResult>
+`;
+  const event = {
+    specversion: '1.0',
+    id: randomUUID(),
+    source: `/provider/${MESSAGES.name}`,
+    type: 'org.eclipse.fennec.services.broadcast',
+    datacontenttype: 'application/xml',
+    dataschema: 'http://eclipse.org/fennec/services/1.0',
+    time: new Date().toISOString(),
+    data,
+  };
+  return `event: value\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+/** The acknowledgements of the caller's messages, until it hangs up; a comment every 10 s keeps the line */
+function serveAcknowledged(request, response, messages) {
+  response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no', connection: 'keep-alive' });
+  response.write(': connected\n\n');
+  const stop = messages.listenAcknowledged(ownerOf(request.headers.authorization), (key) => response.write(valueEvent(key)));
+  const beat = setInterval(() => response.write(': keepalive\n\n'), 10_000);
+  const end = () => {
+    clearInterval(beat);
+    stop();
+  };
+  request.on('close', end);
+  response.on('error', end);
 }
 
 /**
  * Serves the operations, as the generic REST dispatcher of emf.services would: plain values in the
  * query, the result as text, a fault of the caller as 400 with the reason.
  */
-export async function serveOperation(request, response, notifications) {
+export async function serveOperation(request, response, notifications, messages) {
   const url = new URL(request.url ?? '/', 'http://launcher');
   const send = (status, body, type = 'text/plain; charset=utf-8') => {
     response.writeHead(status, { 'content-type': type });
     response.end(body);
   };
   if (url.pathname === '/api/health') return send(200, 'ok');
-  if (request.method !== 'POST') return send(url.pathname === '/notify' || url.pathname === '/dismiss' ? 405 : 404, 'not found');
+  const operation = [...NOTIFICATIONS.operations, ...MESSAGES.operations].find((o) => url.pathname === `/${o.name}`);
+  if (!operation) return send(404, 'not found');
+  if (request.method !== operation.method) return send(405, `${operation.method} only`);
+  if (operation.name === 'acknowledged') return serveAcknowledged(request, response, messages);
   const q = url.searchParams;
   const value = (name) => (q.has(name) ? q.get(name) : undefined);
   try {
@@ -140,6 +252,12 @@ export async function serveOperation(request, response, notifications) {
       if (!id) return send(400, 'id is required');
       return send(200, String(notifications.dismiss(id)));
     }
+    const owner = ownerOf(request.headers.authorization);
+    if (url.pathname === '/raise') {
+      const input = Object.fromEntries(['key', 'title', 'message', 'urgency', 'user', 'acknowledgeable'].map((name) => [name, value(name)]));
+      return send(200, messages.raise(input, { owner, sender: senderOf(request.headers.authorization) }));
+    }
+    if (url.pathname === '/clear') return send(200, String(messages.clear(value('key'), { owner })));
   } catch (e) {
     if (e.status === 400) return send(400, e.message);
     throw e;
@@ -161,11 +279,11 @@ export class Announcement {
 
   /**
    * @param {{broker: string, tokenUri?: string, clientId?: string, secret?: string, provider: string,
-   *   host: string, basePath: string, issuer: string, audience?: string, version?: string,
+   *   host: string, basePath: string, issuer: string, audience?: string, version?: string, contract?: Contract,
    *   heartbeat?: number, fetch?: typeof fetch, log?: (line: string) => void}} o
    */
   constructor(o) {
-    this.#o = { heartbeat: 30, fetch: globalThis.fetch, ...o, broker: o.broker.replace(/\/+$/, '') };
+    this.#o = { heartbeat: 30, contract: NOTIFICATIONS, fetch: globalThis.fetch, ...o, broker: o.broker.replace(/\/+$/, '') };
     this.#log = o.log ?? ((line) => console.log(line));
   }
 
@@ -205,16 +323,16 @@ export class Announcement {
 
   /** Announces once; throws if the broker refuses */
   async publish() {
-    const catalog = await this.#call('POST', '/catalog', contractXmi());
+    const catalog = await this.#call('POST', '/catalog', contractXmi(this.#o.contract));
     // 409 = the same contract is there already
     if (catalog.status >= 300 && catalog.status !== 409) throw new Error(`catalog: ${catalog.status} ${diagnosticError(catalog.body) ?? catalog.body.slice(0, 200)}`);
     const published = await this.#call('POST', `/implementations?heartbeatIntervalSeconds=${this.#o.heartbeat}`, this.#document());
     const fault = diagnosticError(published.body);
     if (published.status >= 300 || fault) throw new Error(`publish: ${published.status} ${fault ?? published.body.slice(0, 200)}`);
-    const lookup = await this.#call('GET', `/references?interface=${encodeURIComponent(INTERFACE)}`);
+    const lookup = await this.#call('GET', `/references?interface=${encodeURIComponent(this.#o.contract.name)}`);
     this.#reference = referenceOf(lookup.body, this.#o.provider);
     if (!this.#reference) throw new Error('published, but the broker lists no reference of ours');
-    this.#log(`DDSR: ${INTERFACE} announced as ${this.#o.provider} (${this.#reference}) at ${this.#o.host}${this.#o.basePath}`);
+    this.#log(`DDSR: ${this.#o.contract.name} announced as ${this.#o.provider} (${this.#reference}) at ${this.#o.host}${this.#o.basePath}`);
   }
 
   /** Keeps it announced until stop(): retries with a growing pause, heartbeats, announces anew after a loss */
@@ -252,7 +370,7 @@ export class Announcement {
     if (!this.#reference) return;
     try {
       await this.#call('POST', '/implementations/withdraw', this.#document());
-      this.#log(`DDSR: ${INTERFACE} withdrawn`);
+      this.#log(`DDSR: ${this.#o.contract.name} withdrawn`);
     } catch (e) {
       this.#log(`DDSR: withdraw failed: ${e.message}`);
     }
@@ -261,11 +379,11 @@ export class Announcement {
 }
 
 /** The announcement from the environment, or undefined when there is no broker to announce at */
-export function announcementFromEnv(env = process.env, log = (line) => console.log(line)) {
+export function announcementFromEnv(env = process.env, log = (line) => console.log(line), contract = NOTIFICATIONS) {
   if (!env.LAUNCHER_DDSR_URL || !env.LAUNCHER_PUBLIC_URL) return undefined;
   // the contract asks callers for a token, and the broker wants to know whose
   if (!env.LAUNCHER_DDSR_ISSUER) {
-    log('DDSR: no LAUNCHER_DDSR_ISSUER, the notification service is not announced');
+    log(`DDSR: no LAUNCHER_DDSR_ISSUER, ${contract.name} is not announced`);
     return undefined;
   }
   let secret = env.LAUNCHER_DDSR_SECRET;
@@ -289,6 +407,7 @@ export function announcementFromEnv(env = process.env, log = (line) => console.l
     issuer: env.LAUNCHER_DDSR_ISSUER,
     audience: env.LAUNCHER_DDSR_AUDIENCE || 'launcher',
     version: env.LAUNCHER_VERSION || '0',
+    contract,
     log,
   });
 }
